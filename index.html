@@ -1,11 +1,14 @@
 <!doctype html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fitcoach – Lesetest</title><style>body{font:16px system-ui;background:#f4f1f7;color:#332c3d;margin:0}main{max-width:900px;margin:auto;padding:24px}section{background:white;border-radius:16px;padding:20px;margin:16px 0}label{display:block;margin:12px 0 5px}input,button{box-sizing:border-box;width:100%;padding:12px;font:inherit;border:1px solid #aaa;border-radius:8px}button{background:#65517e;color:white;border:0;margin-top:16px}button:disabled{opacity:.5}pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#65517e}</style></head>
-<body><main><small>FITCOACH / COACH-ANSICHT V3</small><h1>Fitcoach</h1><section><p>Die ausgewählte SQLite-Datei wird ausschließlich im Browser gelesen. Es werden keine Änderungen an Google Drive gesendet.</p><label for="client">OAuth-Client-ID</label><input id="client" placeholder="…apps.googleusercontent.com" autocomplete="off"><label for="file">Google Drive Datei-ID oder Freigabelink</label><input id="file" placeholder="ID der privaten Testdatei" autocomplete="off"><button id="go" disabled>Mit Google verbinden und lesen</button></section><section><h2>Ergebnis</h2><pre id="result" role="status">Bibliotheken werden geladen …</pre></section></main>
-<iframe id="coach-frame" title="Fitcoach" sandbox="allow-scripts" hidden style="width:100%;height:85vh;border:0;background:#fff"></iframe><script src="coach.js" defer></script><script src="https://accounts.google.com/gsi/client" async defer></script><script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.13.0/sql-wasm.js" defer></script>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fitcoach</title><style>body{font:16px system-ui;background:#f4f1f7;color:#332c3d;margin:0}main{max-width:900px;margin:auto;padding:24px}section{background:white;border-radius:16px;padding:20px;margin:16px 0}label{display:block;margin:12px 0 5px}input,button{box-sizing:border-box;width:100%;padding:12px;font:inherit;border:1px solid #aaa;border-radius:8px}button{background:#65517e;color:white;border:0;margin-top:16px}button:disabled{opacity:.5}pre{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#65517e}[hidden]{display:none!important}body.connected{background:#fff}#toolbar{display:flex;align-items:center;gap:8px;padding:4px 8px;min-height:46px;box-sizing:border-box;background:#fff;border-bottom:1px solid #e8e3e9}#toolbar button{width:auto;padding:5px 9px;background:transparent;color:#49434f;border:1px solid #e3dce5;font-size:13px}#status{font-size:12px;color:#716474;overflow-wrap:anywhere}body.connected #setup{padding:12px}#coach-frame{display:block}</style></head>
+<body><main id="setup"><small>FITCOACH</small><h1>Fitcoach</h1><section><p>Die ausgewählte SQLite-Datei wird ausschließlich im Browser gelesen. Es werden keine Änderungen an Google Drive gesendet.</p><label for="client">OAuth-Client-ID</label><input id="client" placeholder="…apps.googleusercontent.com" autocomplete="off"><label for="file">Google Drive Datei-ID oder Freigabelink</label><input id="file" placeholder="ID der privaten Testdatei" autocomplete="off"><button id="go" disabled>Mit Google verbinden und lesen</button></section><section><h2>Verbindung</h2><pre id="result" role="status">Bibliotheken werden geladen …</pre></section></main>
+<div id="toolbar" hidden><button id="refresh" type="button">↻ Aktualisieren</button><button id="settings" type="button" aria-label="Verbindungseinstellungen">⚙</button><span id="status" role="status"></span></div><iframe id="coach-frame" title="Fitcoach" sandbox="allow-scripts" hidden style="width:100%;height:calc(100dvh - 46px);display:block;border:0;background:#fff"></iframe><script src="coach.js" defer></script><script src="https://accounts.google.com/gsi/client" async defer></script><script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.13.0/sql-wasm.js" defer></script>
 <script>
 window.addEventListener('load',()=>{
 const el=id=>document.getElementById(id), output=el('result'), go=el('go');
 let token=null, expires=0, tokenClientId=null;
+const setup=el('setup'), toolbar=el('toolbar'), status=el('status'), refresh=el('refresh');
+el('settings').onclick=()=>{setup.hidden=!setup.hidden;};
+refresh.onclick=()=>go.click();
 try {el('client').value=localStorage.getItem('fitcoach.client')||'';el('file').value=localStorage.getItem('fitcoach.file')||'';}catch(e){}
 if(!window.google?.accounts?.oauth2||!window.initSqlJs){output.textContent='Bibliotheken konnten nicht geladen werden.';return;}
 output.textContent='Bereit. Gespeicherte IDs werden automatisch eingesetzt.';go.disabled=false;
@@ -13,8 +16,8 @@ go.onclick=()=>{
 const client=el('client').value.trim(), raw=el('file').value.trim(), id=raw.match(/\/file\/d\/([\w-]+)/)?.[1]||raw;
 if(!client.endsWith('.apps.googleusercontent.com')||!/^[-\w]+$/.test(id)){output.textContent='Bitte gültige Client-ID und Datei-ID eingeben.';return;}
 try{localStorage.setItem('fitcoach.client',client);localStorage.setItem('fitcoach.file',id);}catch(e){}
-go.disabled=true;output.textContent='Datei wird gelesen …';
-const fail=e=>{output.textContent='Fehler: '+(e.message||e.type||'Anmeldung fehlgeschlagen');go.disabled=false;};
+go.disabled=true;refresh.disabled=true;status.textContent='Lade …';output.textContent='Datei wird gelesen …';
+const fail=e=>{output.textContent='Fehler: '+(e.message||e.type||'Anmeldung fehlgeschlagen');go.disabled=false;refresh.disabled=false;status.textContent=output.textContent;};
 const read=async accessToken=>{
 let db;try{
 output.textContent='Datei wird gelesen …';
@@ -29,8 +32,8 @@ const check=db.exec('PRAGMA integrity_check')[0].values[0][0];
 const tables=db.exec("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")[0]?.values.flat()||[];
 output.textContent='Lesetest '+(check==='ok'?'erfolgreich':'Integritätsfehler')+'\nDateigröße: '+bytes.length+' Bytes\nIntegrität: '+check+'\nTabellen: '+tables.length+'\n'+tables.join('\n');
 if(check==='ok'&&tables.includes('original_snapshot')){
-const frame=el('coach-frame');frame.srcdoc=renderCoach(db);frame.hidden=false;output.textContent='Coach-Daten geladen · '+new Date().toLocaleTimeString('de-DE');el('client').parentElement.style.display='';}
-}catch(e){fail(e);}finally{if(db)db.close();go.disabled=false;}
+const frame=el('coach-frame');frame.srcdoc=renderCoach(db);frame.hidden=false;output.textContent='Coach-Daten geladen · '+new Date().toLocaleTimeString('de-DE');setup.hidden=true;toolbar.hidden=false;document.body.classList.add('connected');status.textContent='';}
+}catch(e){fail(e);}finally{if(db)db.close();go.disabled=false;refresh.disabled=false;}
 };
 if(token && tokenClientId===client && Date.now()<expires){read(token);return;}
 output.textContent='Google-Anmeldung …';
