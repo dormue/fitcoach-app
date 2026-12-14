@@ -1,0 +1,86 @@
+
+function renderCoach(db){
+ const query=(sql)=>{const a=db.exec(sql)[0];return a?a.values.map(row=>Object.fromEntries(a.columns.map((k,i)=>[k,row[i]]))):[]};
+ const snapshot=query('SELECT html FROM original_snapshot LIMIT 1')[0];
+ if(!snapshot)throw Error('HTML-Vorlage fehlt');
+ const doc=new DOMParser().parseFromString(typeof snapshot.html==='string'?snapshot.html:new TextDecoder().decode(snapshot.html),'text/html');
+ const all=(s)=>Array.from(doc.querySelectorAll(s));
+ const val=x=>x==null?'':String(x);
+ function fill(table,rows,cols,notes=false){
+  if(!table)throw Error('Tabellenvorlage fehlt');
+  const first=table.rows[0];if(!first)throw Error('Tabellenkopf fehlt');
+  const header=first.cloneNode(true);table.replaceChildren();const body=doc.createElement('tbody');table.append(body,);body.append(header);
+  for(const row of rows){const tr=doc.createElement('tr');const day=Date.parse(row[cols[0]])/86400000;tr.className='day-'+(Number.isFinite(day)?Math.abs(day%2):0);
+   if(notes&&row.scale_note)tr.dataset.scaleNote=row.scale_note;
+   for(const c of cols){const td=doc.createElement('td');td.textContent=val(row[c]);tr.append(td)}body.append(tr)}
+ }
+ fill(doc.querySelector('#weighttable'),query('SELECT * FROM weight ORDER BY date DESC'),['date','weight_kg'],true);
+ fill(doc.querySelector('#cycletable'),query('SELECT * FROM cycle ORDER BY menstruation_start DESC'),['menstruation_start','menstruation_end','pms_start_observed']);
+ fill(doc.querySelector('#dailytable'),query('SELECT * FROM fddb_daily ORDER BY date DESC'),['date','calorie_goal','eaten_kcal','activity_kcal','net_kcal','deviation_kcal','carbs_g','fat_g','protein_g']);
+ const tables=all('#memory-fddb table');
+ fill(tables.find(t=>t.rows[0]?.cells[3]?.textContent.includes('Lebensmittel')),query('SELECT * FROM meals ORDER BY date DESC,start_time DESC'),['date','start_time','end_time','description','kcal','carbs_g','fat_g','protein_g']);
+ fill(tables.find(t=>t.rows[0]?.cells[3]?.textContent==='Aktivität'),query('SELECT * FROM activities ORDER BY date DESC,start_time DESC'),['date','start_time','end_time','description','kcal']);
+ fill(doc.querySelector('#medication-screenshot-source table'),query('SELECT * FROM medication_screenshot ORDER BY date DESC,time DESC'),['date','time','medication','dose','unit']);
+ const columns=['garmin_timeseries','garmin_daily','medication_history'].map(t=>{
+  const cols=query('PRAGMA table_info('+t+')').map(r=>r.name).filter(c=>!['row_id','local_date','original_row_json'].includes(c));
+  const rows=query('SELECT * FROM '+t+' ORDER BY '+(t==='garmin_daily'?'date':'timestamp_utc'));
+  return [cols,...rows.map(r=>cols.map(c=>val(r[c])))];
+ });
+ const data=doc.querySelector('#health-source');if(!data)throw Error('Gesundheitsdaten-Vorlage fehlt');
+ data.type='application/json';data.textContent=JSON.stringify(columns).replace(/</g,'\\u003c');
+ const content=query('SELECT * FROM coaching_content ORDER BY position,id');
+ const groups=new Map();
+ for(const r of content){const key=JSON.stringify([r.category,r.subgroup]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(r)}
+ function safeCard(r,tag){
+  const template=doc.createElement('template');template.innerHTML=r.original_html||'';
+  const root=template.content.firstElementChild;
+  // Only passive HTML content; no executable markup, external images, or event handlers.
+  const allowed=new Set(['DETAILS','SUMMARY','ARTICLE','DIV','P','SPAN','H2','H3','H4','H5','UL','OL','LI','STRONG','B','EM','I','BR','HR','TABLE','THEAD','TBODY','TR','TH','TD','SMALL','BLOCKQUOTE','CODE','PRE','A','IMG']);
+  if(root&&root.tagName===tag){
+   for(const e of [root,...root.querySelectorAll('*')]){
+    if(!allowed.has(e.tagName)){e.remove();continue;}
+    for(const a of [...e.attributes]){
+     if(!['class','aria-label','role','open','colspan','rowspan','alt','title','src','href'].includes(a.name))e.removeAttribute(a.name);
+     else if(a.name==='href')e.removeAttribute(a.name);
+     else if(a.name==='src'&&!/^data:image\/(png|jpeg|webp|gif);base64,/i.test(a.value))e.removeAttribute(a.name);
+    }
+   }
+   return root;
+  }
+  const card=doc.createElement(tag),heading=doc.createElement(tag==='DETAILS'?'summary':'h3'),body=doc.createElement('div');body.className='source';
+  heading.textContent=[r.date,r.title===r.date?null:r.title].filter(Boolean).join(' · ')||'Eintrag';body.textContent=r.body_text||'';card.append(heading,body);return card;
+ }
+ for(const [key,rows] of groups){
+  const [category,subgroup]=JSON.parse(key);
+  const section=all('section[role=tabpanel]').find(e=>e.getAttribute('aria-label')===category);
+  if(!section)continue;
+  let target=subgroup?doc.getElementById(subgroup):section;
+  if(category==='Anweisungen')target=[...section.querySelectorAll('.instruction-group')].find(e=>e.querySelector('h3')?.textContent.trim()===subgroup);
+  if(!target)continue;
+  const tag=category==='Erfolge'?'ARTICLE':'DETAILS';
+  const old=[...target.querySelectorAll(tag.toLowerCase())].filter(e=>!e.parentElement.closest(tag.toLowerCase())&&!e.closest('#memory-fddb'));
+  if(!old.length&&subgroup==='memory-fddb')continue;
+  const anchor=old[0], parent=anchor?.parentNode||target;
+  const marker=doc.createComment('dynamic');if(anchor)parent.insertBefore(marker,anchor);else parent.append(marker);
+  for(const e of old)e.remove();
+  for(const r of rows.filter(r=>r.title!=='Einleitung'))parent.insertBefore(safeCard(r,tag),marker);
+  marker.remove();
+ }
+ // Keep original calculations, but read normalized rows instead of the archived gzip payload.
+ const scripts=all('script');
+ let patched=false;
+ for(const sc of scripts){
+  if(sc.id==='health-source')continue;
+  if(sc.src)throw Error('Unerwartete externe Skriptquelle in Vorlage');
+  if(sc.textContent.includes('async function startHealth()')){
+   const before=sc.textContent;
+   sc.textContent=before.replace(/const raw=atob\(document.querySelector\('#health-source'\).textContent\);[\s\S]*?health.ingest\(JSON.parse\(await new Response\(stream\).text\(\)\)\);/,"health.ingest(JSON.parse(document.querySelector('#health-source').textContent));").replace("Date.parse(d+'T'+clock+':00+01:00')","health.time(d,clock)");
+   patched=sc.textContent!==before;
+  }
+ }
+ if(!patched)throw Error('Gesundheitsskript konnte nicht angepasst werden');
+ const meta=doc.createElement('meta');meta.name='viewport';meta.content='width=device-width, initial-scale=1';doc.head.prepend(meta);
+ // No private data is published; isolated document has no access to the OAuth token.
+ const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';csp.content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";doc.head.prepend(csp);
+ return '<!doctype html>'+doc.documentElement.outerHTML;
+}
