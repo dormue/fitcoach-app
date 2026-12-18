@@ -79,6 +79,27 @@ function renderCoach(db){
   }
  }
  if(!patched)throw Error('Gesundheitsskript konnte nicht angepasst werden');
+
+ // Isolated step calculator: only FDDB entries with explicit step counts.
+ const candidates=query("SELECT date,description,kcal FROM activities WHERE description LIKE 'Schritte (Health Connect%' ORDER BY date DESC");
+ let factor=35, factorDate=null;
+ for(const r of candidates){
+  const m=/^Schritte \(Health Connect,\s*(\d{1,3}(?:\.\d{3})+|\d+)\s*\)$/i.exec(r.description||'');
+  if(!m||r.kcal==null||!Number.isFinite(Number(r.kcal))||Number(r.kcal)<=0)continue;
+  const steps=Number(m[1].replace(/\./g,''));
+  if(steps>0){factor=1000*Number(r.kcal)/steps;factorDate=r.date;break;}
+ }
+ const nav=doc.querySelector('#coach-data > .subnav'), dataSection=doc.querySelector('#coach-data');
+ if(nav&&dataSection&&!doc.getElementById('data-calculator')){
+  const tab=doc.createElement('button');tab.type='button';tab.id='data-calculator-tab';tab.setAttribute('role','tab');tab.setAttribute('aria-controls','data-calculator');tab.setAttribute('aria-selected','false');tab.tabIndex=-1;tab.textContent='Rechner';
+  const panel=doc.createElement('div');panel.id='data-calculator';panel.className='sheet';panel.hidden=true;panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',tab.id);
+  panel.innerHTML='<div style="background:#F1EDF2;color:#49434F;border:1px solid #719EA5;border-radius:16px;padding:14px"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center"><div><small>Strecke</small><div id="stepcalc-km" style="font-size:1.3em;font-weight:600"></div></div><div><small>Schritte</small><div id="stepcalc-steps" style="font-size:1.3em;font-weight:600"></div></div><div><small>Kalorien</small><div id="stepcalc-kcal" style="font-size:1.3em;font-weight:600"></div></div></div><input id="stepcalc-range" type="range" min="0" max="24" step="0.2" value="10" aria-label="Geplante Strecke in Kilometern" style="width:100%;margin:18px 0;accent-color:#719EA5"><small id="stepcalc-source"></small></div>';
+  panel.querySelector('#stepcalc-source').textContent='Kalorienfaktor: '+factor.toLocaleString('de-DE',{maximumFractionDigits:1})+' kcal / 1.000 Schritte · '+(factorDate?'FDDB '+factorDate:'Rückfallwert')+' · Schrittlänge: 80 cm (vorläufig)';
+  nav.append(tab);dataSection.append(panel);
+  const calculatorScript=doc.createElement('script');
+  calculatorScript.textContent='(()=>{const slider=document.getElementById("stepcalc-range"),f='+JSON.stringify(factor)+';const fmt=(n,d=0)=>n.toLocaleString("de-DE",{maximumFractionDigits:d});function update(){const km=Number(slider.value),steps=Math.round(km*1250);document.getElementById("stepcalc-km").textContent=fmt(km,1)+" km";document.getElementById("stepcalc-steps").textContent=fmt(steps);document.getElementById("stepcalc-kcal").textContent=fmt(Math.round(steps*f/1000))+" kcal";}slider.addEventListener("input",update);update();})();';
+  doc.body.append(calculatorScript);
+ }
  const meta=doc.createElement('meta');meta.name='viewport';meta.content='width=device-width, initial-scale=1';doc.head.prepend(meta);
  // No private data is published; isolated document has no access to the OAuth token.
  const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';csp.content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";doc.head.prepend(csp);
