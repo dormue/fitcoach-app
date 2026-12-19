@@ -97,7 +97,7 @@ function renderCoach(db){
   panel.querySelector('#stepcalc-source').textContent='Kalorienfaktor: '+factor.toLocaleString('de-DE',{maximumFractionDigits:1})+' kcal / 1.000 Schritte · '+(factorDate?'FDDB '+factorDate:'Rückfallwert')+' · Schrittlänge: 80 cm (vorläufig)';
   nav.append(tab);dataSection.append(panel);
   const calculatorScript=doc.createElement('script');
-  calculatorScript.textContent='(()=>{const slider=document.getElementById("stepcalc-range"),f='+JSON.stringify(factor)+';const fmt=(n,d=0)=>n.toLocaleString("de-DE",{maximumFractionDigits:d});function update(){const km=Number(slider.value),steps=Math.round(km*1250);document.getElementById("stepcalc-km").textContent=fmt(km,1)+" km";document.getElementById("stepcalc-steps").textContent=fmt(steps);document.getElementById("stepcalc-kcal").textContent=fmt(Math.round(steps*f/1000))+" kcal";}slider.addEventListener("input",update);update();})();';
+  calculatorScript.textContent='(()=>{const slider=document.getElementById("stepcalc-range"),f='+JSON.stringify(factor)+';const fmt=(n,d=0)=>n.toLocaleString("de-DE",{maximumFractionDigits:d});function update(){const km=Number(slider.value),steps=Math.round(km*1400);document.getElementById("stepcalc-km").textContent=fmt(km,1)+" km";document.getElementById("stepcalc-steps").textContent=fmt(steps);document.getElementById("stepcalc-kcal").textContent=fmt(Math.round(steps*f/1000))+" kcal";}slider.addEventListener("input",update);update();})();';
   doc.body.append(calculatorScript);
  }
  const meta=doc.createElement('meta');meta.name='viewport';meta.content='width=device-width, initial-scale=1';doc.head.prepend(meta);
