@@ -72,6 +72,13 @@ function renderCoach(db){
  for(const sc of scripts){
   if(sc.id==='health-source')continue;
   if(sc.src)throw Error('Unerwartete externe Skriptquelle in Vorlage');
+  // Preserve the original chart and distinguish travel-scale measurements.
+  if(sc.textContent.includes("v.note?'fill=\"#fff\" stroke=\"#719EA5\" stroke-width=\"2\"':'fill=\"#719EA5\"'")){
+   sc.textContent=sc.textContent
+    .replace("v.note?'fill=\"#fff\" stroke=\"#719EA5\" stroke-width=\"2\"':'fill=\"#719EA5\"'","v.note==='Reisewaage'?'fill=\"#7588AE\"':v.note?'fill=\"#fff\" stroke=\"#719EA5\" stroke-width=\"2\"':'fill=\"#719EA5\"'")
+    .replace("dot.setAttribute('fill',v.note?'#fff':'#49434F')","dot.setAttribute('fill',v.note==='Reisewaage'?'#7588AE':v.note?'#fff':'#49434F')")
+    .replace("dot.setAttribute('stroke',v.note?'#719EA5':'white')","dot.setAttribute('stroke',v.note==='Reisewaage'?'#7588AE':v.note?'#719EA5':'white')");
+  }
   if(sc.textContent.includes('async function startHealth()')){
    const before=sc.textContent;
    sc.textContent=before.replace(/const raw=atob\(document.querySelector\('#health-source'\).textContent\);[\s\S]*?health.ingest\(JSON.parse\(await new Response\(stream\).text\(\)\)\);/,"health.ingest(JSON.parse(document.querySelector('#health-source').textContent));").replace("Date.parse(d+'T'+clock+':00+01:00')","health.time(d,clock)");
