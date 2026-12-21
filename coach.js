@@ -82,6 +82,49 @@ function renderCoach(db){
   if(sc.textContent.includes('async function startHealth()')){
    const before=sc.textContent;
    sc.textContent=before.replace(/const raw=atob\(document.querySelector\('#health-source'\).textContent\);[\s\S]*?health.ingest\(JSON.parse\(await new Response\(stream\).text\(\)\)\);/,"health.ingest(JSON.parse(document.querySelector('#health-source').textContent));").replace("Date.parse(d+'T'+clock+':00+01:00')","health.time(d,clock)");
+   // Keep the shared day axis compact and show local times at the bottom of each tooltip.
+   const historyPatches=[
+  [
+    "    for(let i=0;i<=6;i++){\n      const xx=x(a+width*i/6);\n      chart+=line(xx,top,xx,bottom,'#B6B4C233');\n    }",
+    "    const hourTicks=[{t:a,label:'0'}];\n    for(let t=a+60*H.minute;t<b;t+=60*H.minute){\n      const hour=Number(H.clock.format(t).split(':')[0]);\n      if(hour%2===0&&hourTicks.at(-1).label!==String(hour))hourTicks.push({t,label:String(hour)});\n    }\n    hourTicks.push({t:b,label:'24'});\n    for(const {t} of hourTicks){\n      const xx=x(t);\n      chart+=line(xx,top,xx,bottom,'#B6B4C233');\n    }"
+  ],
+  [
+    "    for(let i=0;i<=6;i++){\n      const t=a+width*i/6;\n      chart+=label(x(t),bottom+13,H.clock.format(t),i===6?'end':i===0?'start':'middle');\n    }",
+    "    for(const {t,label:hour} of hourTicks){\n      chart+=label(x(t),bottom+13,hour,'middle');\n    }"
+  ],
+  [
+    "      const {k,title,unit,data,segments,points}=track;",
+    "      const {k,title,unit,data,segments,points}=track;\n      const timeText=e=>H.clock.format(e.t)+(Number.isFinite(e.b)&&e.b>e.t?'–'+H.clock.format(e.b):'');"
+  ],
+  [
+    "return name+': '+H.fmt((e.b-e.t)/H.minute,0)+' min';",
+    "return name+': '+H.fmt((e.b-e.t)/H.minute,0)+' min\\n'+timeText(e);"
+  ],
+  [
+    ".map(e=>reading(e.v));",
+    ".map(e=>reading(e.v)+'\\n'+timeText(e));"
+  ],
+  [
+    "return [reading(s.v+(e.v-s.v)*(t-s.t)/(e.t-s.t))];",
+    "return [reading(s.v+(e.v-s.v)*(t-s.t)/(e.t-s.t))+'\\n'+H.clock.format(t)];"
+  ],
+  [
+    "return point?[reading(point.v)]:[];",
+    "return point?[reading(point.v)+'\\n'+timeText(point)]:[];"
+  ],
+  [
+    "'Fett '+H.fmt(e.fat)+' g'",
+    "'Fett '+H.fmt(e.fat)+' g',\n          timeText(e)"
+  ],
+  [
+    "(e.status&&e.status.toLowerCase()!=='measured'?' ('+e.status+')':''));",
+    "(e.status&&e.status.toLowerCase()!=='measured'?' ('+e.status+')':'')+'\\n'+timeText(e));"
+  ]
+];
+   for(const [from,to] of historyPatches){
+    if(sc.textContent.split(from).length!==2)throw Error('Tagesverlauf-Vorlage konnte nicht eindeutig angepasst werden');
+    sc.textContent=sc.textContent.replace(from,to);
+   }
    patched=sc.textContent!==before;
   }
  }
