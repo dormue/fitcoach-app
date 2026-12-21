@@ -111,6 +111,14 @@ function renderCoach(db){
   [
     "rect.height/(bottom+24)",
     "rect.height/(bottom+44)"
+  ],
+  [
+    "  const svg=root.querySelector('svg'), timeline=root.querySelector('.timeline');",
+    "  const svg=root.querySelector('svg'), timeline=root.querySelector('.timeline');\n  // Suppress native text selection and long-press menus only inside this chart.\n  timeline.addEventListener('selectstart',e=>e.preventDefault());\n  timeline.addEventListener('contextmenu',e=>e.preventDefault());"
+  ],
+  [
+    "    svg.onpointermove=pointer;svg.onpointerdown=pointer;",
+    "    svg.onpointermove=pointer;\n    svg.onpointerdown=e=>{\n      if(e.pointerType==='touch'){\n        if(!e.isPrimary)return;\n        // Keep vertical scrolling under native touch-action; suppress text selection and accidental focus.\n        if(e.cancelable)e.preventDefault();\n        if(svg.setPointerCapture)svg.setPointerCapture(e.pointerId);\n      }\n      pointer(e);\n    };"
   ]
 ];
    for(const [from,to] of historyPatches){
@@ -143,6 +151,8 @@ function renderCoach(db){
   calculatorScript.textContent='(()=>{const slider=document.getElementById("stepcalc-range"),f='+JSON.stringify(factor)+';const fmt=(n,d=0)=>n.toLocaleString("de-DE",{maximumFractionDigits:d});function update(){const km=Number(slider.value),steps=Math.round(km*'+JSON.stringify(stepsPerKm)+');document.getElementById("stepcalc-km").textContent=fmt(km,1)+" km";document.getElementById("stepcalc-steps").textContent=fmt(steps);document.getElementById("stepcalc-kcal").textContent=fmt(Math.round(steps*f/1000))+" kcal";}slider.addEventListener("input",update);update();})();';
   doc.body.append(calculatorScript);
  }
+ // Scoped touch interaction styles; keyboard focus stays visible.
+ const timelineStyle=doc.createElement('style');timelineStyle.textContent="#health-history .timeline,#health-history .timeline *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}\n#health-history .timeline{touch-action:pan-y pinch-zoom}\n#health-history .timeline svg:focus:not(:focus-visible),#health-history .timeline .track-icon:focus:not(:focus-visible){outline:none}\n#health-history .timeline svg:focus-visible{outline:2px solid #719EA5;outline-offset:2px}";doc.head.append(timelineStyle);
  for(const p of all('p')){if(p.textContent.trim()==='● Tagesgewicht (Eukalyptus) · gestrichelt: Ziel 68 kg')p.remove();}
  const meta=doc.createElement('meta');meta.name='viewport';meta.content='width=device-width, initial-scale=1';doc.head.prepend(meta);
  // No private data is published; isolated document has no access to the OAuth token.
