@@ -82,7 +82,7 @@ function renderCoach(db){
   if(sc.textContent.includes('async function startHealth()')){
    const before=sc.textContent;
    sc.textContent=before.replace(/const raw=atob\(document.querySelector\('#health-source'\).textContent\);[\s\S]*?health.ingest\(JSON.parse\(await new Response\(stream\).text\(\)\)\);/,"health.ingest(JSON.parse(document.querySelector('#health-source').textContent));").replace("Date.parse(d+'T'+clock+':00+01:00')","health.time(d,clock)");
-   // Keep the shared day axis compact and show local times at the bottom of each tooltip.
+   // Keep the shared day axis compact and show one local-time tooltip at the cursor on the shared axis.
    const historyPatches=[
   [
     "    for(let i=0;i<=6;i++){\n      const xx=x(a+width*i/6);\n      chart+=line(xx,top,xx,bottom,'#B6B4C233');\n    }",
@@ -93,32 +93,24 @@ function renderCoach(db){
     "    for(const {t,label:hour} of hourTicks){\n      chart+=label(x(t),bottom+13,hour,'middle');\n    }"
   ],
   [
-    "      const {k,title,unit,data,segments,points}=track;",
-    "      const {k,title,unit,data,segments,points}=track;\n      const timeText=e=>H.clock.format(e.t)+(Number.isFinite(e.b)&&e.b>e.t?'–'+H.clock.format(e.b):'');"
+    "svg.setAttribute('viewBox','0 0 '+W+' '+(bottom+24));",
+    "svg.setAttribute('viewBox','0 0 '+W+' '+(bottom+44));"
   ],
   [
-    "return name+': '+H.fmt((e.b-e.t)/H.minute,0)+' min';",
-    "return name+': '+H.fmt((e.b-e.t)/H.minute,0)+' min\\n'+timeText(e);"
+    "stroke-dasharray=\"3 3\" hidden/>';\n    const cursor=svg.querySelector('.cursor'), highlight=svg.querySelector('.activity-focus');",
+    "stroke-dasharray=\"3 3\" hidden/><g class=\"cursor-time\" role=\"tooltip\" pointer-events=\"none\" hidden><rect x=\"-24\" y=\"'+(bottom+18)+'\" width=\"48\" height=\"21\" rx=\"5\" fill=\"#FEFFFF\" stroke=\"#DCE7E8\"/><text x=\"0\" y=\"'+(bottom+32)+'\" text-anchor=\"middle\" fill=\"#49434F\" font-size=\"12\"></text></g>';\n    const cursor=svg.querySelector('.cursor'), highlight=svg.querySelector('.activity-focus'), cursorTime=svg.querySelector('.cursor-time');"
   ],
   [
-    ".map(e=>reading(e.v));",
-    ".map(e=>reading(e.v)+'\\n'+timeText(e));"
+    "      cursor.setAttribute('hidden','');",
+    "      cursor.setAttribute('hidden','');\n      cursorTime.setAttribute('hidden','');"
   ],
   [
-    "return [reading(s.v+(e.v-s.v)*(t-s.t)/(e.t-s.t))];",
-    "return [reading(s.v+(e.v-s.v)*(t-s.t)/(e.t-s.t))+'\\n'+H.clock.format(t)];"
+    "      cursor.setAttribute('x2',xx);",
+    "      cursor.setAttribute('x2',xx);\n      cursorTime.setAttribute('transform','translate('+xx+' 0)');\n      cursorTime.querySelector('text').textContent=fraction===1?'24:00':H.clock.format(t);\n      cursorTime.removeAttribute('hidden');"
   ],
   [
-    "return point?[reading(point.v)]:[];",
-    "return point?[reading(point.v)+'\\n'+timeText(point)]:[];"
-  ],
-  [
-    "'Fett '+H.fmt(e.fat)+' g'",
-    "'Fett '+H.fmt(e.fat)+' g',\n          timeText(e)"
-  ],
-  [
-    "(e.status&&e.status.toLowerCase()!=='measured'?' ('+e.status+')':''));",
-    "(e.status&&e.status.toLowerCase()!=='measured'?' ('+e.status+')':'')+'\\n'+timeText(e));"
+    "rect.height/(bottom+24)",
+    "rect.height/(bottom+44)"
   ]
 ];
    for(const [from,to] of historyPatches){
