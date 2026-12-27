@@ -700,7 +700,7 @@ function renderCoach(db){
     .replace("const value=Number(raw);", "if(!raw){latest=date;balance=null;continue;} const value=Number(raw);")
     .replace("return balance;", "return {balance,latest};")
     .replace("const balance=latestBalance();","const {balance,latest}=latestBalance();")
-    .replace("'Butterpäckchen am letzten FDDB-Tag'", "'Butterpäckchen'+(latest?' am '+latest.split('-').reverse().join('.'):'')")
+    .replace("prefix+'Butterpäckchen am letzten FDDB-Tag'", "'Butterpäckchen'+(latest?' '+latest.slice(8,10)+'.'+latest.slice(5,7)+'.':'')")
     .replace("'Keine FDDB-Tagesdaten mit gültigem Saldo.'","'Tagesbilanz offen'");
   }
  }
@@ -756,6 +756,7 @@ body{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))!important}
 #stepcalc-range:focus-visible{outline:2px solid #876681;outline-offset:2px}
 #data-calculator .stepcalc-info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;font-size:14px}
 #stepcalc-stride{display:block;margin-top:4px;color:#716474;font-size:13px}
+#portion-title{font-size:clamp(18px,5.8vw,28px)!important;white-space:nowrap;line-height:1.35}
 #data-weight #weightstats{display:none!important}
 #data-weight #weightperiod{justify-content:flex-end;gap:clamp(10px,3.5vw,18px)!important;margin:6px 0 8px!important}
 #data-weight #weightperiod button{background:transparent!important;border:0!important;border-radius:0!important;padding:4px 1px;color:#716474;font-size:13px;line-height:1.4;font-weight:400;min-width:0}
