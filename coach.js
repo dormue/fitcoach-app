@@ -640,6 +640,7 @@ function renderCoach(db){
 #stepcalc-range:focus-visible{outline:2px solid #876681;outline-offset:2px}
 #data-calculator .stepcalc-info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;font-size:14px}
 #stepcalc-stride{display:block;margin-top:4px;color:#716474;font-size:13px}
+#data-weight #weightstats{display:none!important}
 #dailytable td:empty::before{content:"—";color:#716474}
 #balance-note:empty,#health-history .history-note:empty{display:none}
 #health-history{container-name:day-history;container-type:inline-size}
