@@ -488,6 +488,7 @@ function coachNavigation(doc){
  rnav.setAttribute('aria-label','Ressourcenansichten');rnav.append(selfTab,foodTab); resources.append(self,food);
  const successTab=makeTab('Erfolge','memory-successes',successes), insightTab=makeTab('Erkenntnisse','memory-insights',insights);
  const conversation=mnav.querySelector('#memory-conversations-tab'), situations=mnav.querySelector('#memory-situations-tab'), development=mnav.querySelector('#memory-development-tab');
+ situations.textContent='Trigger';development.textContent='Entwicklung';
  mnav.replaceChildren(successTab,insightTab,situations,development,conversation);memory.append(successes,insights);
  // The raw tables remain available to existing chart scripts but no longer have a visible tab.
  const raw=doc.getElementById('memory-fddb');raw.hidden=true;raw.removeAttribute('role');raw.removeAttribute('aria-labelledby');raw.setAttribute('aria-hidden','true');
@@ -506,6 +507,30 @@ function coachNavigation(doc){
  const care=[...instructions.querySelectorAll('.instruction-group')].find(group=>group.querySelector('h3')?.textContent.trim()==='Seitenpflege');
  if(!care)throw Error('Seitenpflege fehlt');
  const settings=doc.createElement('button');settings.type='button';settings.id='coach-connection-settings';settings.textContent='⚙ Verbindungseinstellungen';care.append(settings);
+ // Instructions use the same two-level navigation, with original sections and content retained.
+ const instructionGroups=[...instructions.querySelectorAll(':scope > .instruction-group')];
+ const instructionNav=doc.createElement('div');instructionNav.className='subnav';instructionNav.setAttribute('role','tablist');instructionNav.setAttribute('aria-label','Anweisungsbereiche');
+ const instructionTabs=[['Ansichten und Auswertung','Auswertung','instruction-evaluation'],['Coaching','Coaching','instruction-coaching'],['Datenquellen und Erfassung','Datenquellen','instruction-sources'],['Seitenpflege','Seitenpflege','instruction-maintenance']];
+ for(const [name,label,id] of instructionTabs){
+   const group=instructionGroups.find(item=>item.querySelector('h3')?.textContent.trim()===name);
+   if(!group)throw Error('Anweisungsbereich fehlt: '+name);
+   group.querySelector('h3').hidden=true;group.setAttribute('role','tabpanel');group.removeAttribute('aria-labelledby');
+   const button=makeTab(label,id,group);instructionNav.append(button);instructions.append(group);
+ }
+ instructions.prepend(instructionNav);
+ instructionNav.firstElementChild.setAttribute('aria-selected','true');instructionNav.firstElementChild.tabIndex=0;
+ doc.getElementById('instruction-evaluation').hidden=false;
+ // Keep the existing conversation records; remove the template's redundant introduction.
+ for(const p of doc.querySelectorAll('#memory-conversations > p'))p.remove();
+ // The single collection is already labeled by its tab, so show its content directly.
+ for(const detail of [...food.querySelectorAll(':scope > details')]){
+   if(detail.querySelector(':scope > summary')?.textContent.trim()!=='Kleiner Hunger')continue;
+   const card=doc.createElement('div');card.className=detail.className;
+   for(const child of [...detail.children])if(child.tagName!=='SUMMARY')card.append(child);
+   detail.replaceWith(card);
+ }
+ // Newly loaded accordions start closed, including dynamically loaded content.
+ for(const detail of doc.querySelectorAll('details[open]'))detail.removeAttribute('open');
  const script=doc.createElement('script');script.textContent='('+coachNavigationInteractions.toString()+')();';doc.body.append(script);
 }
 function coachNavigationInteractions(){
@@ -732,6 +757,12 @@ body{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))!important}
 #data-calculator .stepcalc-info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;font-size:14px}
 #stepcalc-stride{display:block;margin-top:4px;color:#716474;font-size:13px}
 #data-weight #weightstats{display:none!important}
+#data-weight #weightperiod{justify-content:flex-end;gap:clamp(10px,3.5vw,18px)!important;margin:6px 0 8px!important}
+#data-weight #weightperiod button{background:transparent!important;border:0!important;border-radius:0!important;padding:4px 1px;color:#716474;font-size:13px;line-height:1.4;font-weight:400;min-width:0}
+#data-weight #weightperiod button[aria-selected=true]{color:#876681!important;font-weight:600;text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:2px}
+#coach-nutrition .personalcard .personalbody{margin-top:0;padding-top:0}
+#coach-instructions .instruction-group[role=tabpanel]{margin-top:0}
+
 #dailytable td:empty::before{content:"—";color:#716474}
 #balance-note:empty,#health-history .history-note:empty{display:none}
 #health-history{container-name:day-history;container-type:inline-size}
