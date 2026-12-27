@@ -484,6 +484,24 @@ function coachNavigation(doc){
    const button=doc.createElement('button');button.type='button';button.id=id+'-tab';button.textContent=label;
    button.setAttribute('role','tab');button.setAttribute('aria-controls',id);button.setAttribute('aria-selected','false');button.tabIndex=-1;return button;
  };
+ // Both analytical views share a single tab; their existing settings and result nodes are unchanged.
+ const dnav=data.querySelector(':scope > .subnav');
+ const dayTab=doc.getElementById('data-history-tab'), simTab=doc.getElementById('data-calculator-tab');
+ const biTab=doc.getElementById('data-bivariate-tab'), eventTab=doc.getElementById('data-event-tab');
+ const biPanel=doc.getElementById('data-bivariate'), eventPanel=doc.getElementById('data-event');
+ if(![dnav,dayTab,simTab,biTab,eventTab,biPanel,eventPanel].every(Boolean))throw Error('Datenansichten fehlen');
+ dayTab.textContent='Tag';simTab.textContent='Sim';
+ const patternPanel=doc.createElement('div');patternPanel.className='sheet';patternPanel.setAttribute('role','tabpanel');
+ const patternTab=makeTab('Muster','data-patterns',patternPanel);
+ dnav.insertBefore(patternTab,biTab);biTab.remove();eventTab.remove();
+ data.insertBefore(patternPanel,biPanel);
+ for(const [panel,label,cardClass] of [[biPanel,'Bivariate Zusammenhänge','body'],[eventPanel,'Ereignisbezogene Zusammenhänge','mind']]){
+   const card=doc.createElement('details');card.className='personalcard pattern-card '+cardClass;
+   const summary=doc.createElement('summary');summary.textContent=label;card.append(summary);
+   const content=doc.createElement('div');content.className='personalbody pattern-content';
+   panel.hidden=false;panel.removeAttribute('role');panel.removeAttribute('aria-labelledby');panel.classList.remove('sheet');
+   content.append(panel);card.append(content);patternPanel.append(card);
+ }
  const selfTab=makeTab('Selbsthilfe','resource-selfhelp',self), foodTab=makeTab('Kleiner Hunger','coach-nutrition',food);
  rnav.setAttribute('aria-label','Ressourcenansichten');rnav.append(selfTab,foodTab); resources.append(self,food);
  const successTab=makeTab('Erfolge','memory-successes',successes), insightTab=makeTab('Erkenntnisse','memory-insights',insights);
@@ -757,6 +775,10 @@ body{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))!important}
 #data-calculator .stepcalc-info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;font-size:14px}
 #stepcalc-stride{display:block;margin-top:4px;color:#716474;font-size:13px}
 #portion-title{font-size:clamp(18px,5.8vw,28px)!important;white-space:nowrap;line-height:1.35}
+#data-patterns .pattern-card{padding:clamp(12px,4vw,24px)}
+#data-patterns .pattern-card summary{overflow-wrap:anywhere}
+#data-patterns .pattern-content{min-width:0}
+#data-patterns .pattern-content>.health{min-width:0;margin:0;padding:0}
 #data-weight #weightstats{display:none!important}
 #data-weight #weightperiod{justify-content:flex-end;gap:clamp(10px,3.5vw,18px)!important;margin:6px 0 8px!important}
 #data-weight #weightperiod button{background:transparent!important;border:0!important;border-radius:0!important;padding:4px 1px;color:#716474;font-size:13px;line-height:1.4;font-weight:400;min-width:0}
