@@ -53,10 +53,20 @@ jobs:
           const fits=card.scrollWidth<=card.clientWidth && [...document.querySelectorAll('.stepcalc-values div[id]')].every(t=>t.scrollWidth<=t.clientWidth+1);
           document.body.append(Object.assign(document.createElement('pre'),{textContent:'TEST '+innerWidth+' '+(fits?'PASS':'FAIL')}));
           </script></html>"""
-          Path('simulation.html').write_text(doc)
+          import html as markup
+          widths=[240,260,280,300,320,360,390,414,480,500,768,960]
+          frames=''.join(f'<iframe width="{w}" height="500" srcdoc="{markup.escape(doc)}"></iframe>' for w in widths)
+          host="""<!doctype html><html><meta charset="utf-8"><base href="./">"""+frames+"""<script>
+          window.addEventListener("load",()=>{
+            for(const frame of document.querySelectorAll('iframe')){
+              const outcome=frame.contentDocument.querySelector('pre')?.textContent;
+              const label=outcome==='TEST '+frame.width+' PASS'?outcome:'CHECK '+frame.width+' '+outcome;
+              document.body.append(Object.assign(document.createElement('p'),{textContent:label}));
+            }
+          });
+          </script></html>"""
+          Path('simulation.html').write_text(host)
           PY
-          for w in 260 300 320 360 390 414 768 960; do
-            google-chrome --headless --disable-gpu --window-size=$w,800 --dump-dom "file://$PWD/simulation.html" >result.html
-            grep -oE '<pre>TEST [0-9]+ [A-Z]+</pre>' result.html || true
-            grep -qE '<pre>TEST [0-9]+ PASS</pre>' result.html
-          done
+          google-chrome --headless --disable-gpu --dump-dom "file://$PWD/simulation.html" >result.html
+          grep -oE '<p>(TEST|CHECK) [^<]*</p>' result.html || true
+          test "$(grep -oE '<p>TEST [0-9]+ PASS</p>' result.html | wc -l)" = 12
