@@ -568,8 +568,11 @@ function renderCoach(db){
 @container day-history (max-width:460px){
   #health-history .history-nav{column-gap:12px}
   #health-history .history-picker{gap:4px}
-  #health-history .history-layers{flex-direction:column;align-items:flex-start}
+  #health-history .history-layers{column-gap:10px}
   #health-history .history-layers label{font-size:13px;min-height:26px}
+}
+@container day-history (max-width:399px){
+  #health-history .history-layers{flex-direction:column;align-items:flex-start}
 }
 @container day-history (max-width:340px){
   #health-history .history-nav{column-gap:7px}
@@ -578,6 +581,13 @@ function renderCoach(db){
   #health-history .history-date{flex-direction:column;gap:1px}
   #health-history .history-date input{font-size:13px;padding:2px}
   #health-history .history-weekday{font-size:12px}
+}
+@container day-history (max-width:269px){
+  #health-history .history-nav{column-gap:5px}
+  #health-history .history-picker{gap:2px}
+  #health-history .history-picker button{width:24px}
+  #health-history .history-date input{font-size:12px}
+  #health-history .history-layers label{gap:4px;font-size:12px}
 }
 #health-history .timeline,#health-history .timeline *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
 #health-history .timeline{touch-action:pan-y pinch-zoom}
