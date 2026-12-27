@@ -469,6 +469,82 @@ function coachStepSlider(days,stepsPerKm){
   setInterval(refresh,60000);
 }
 
+// Organize the original, fully populated panels without changing storage keys.
+function coachNavigation(doc){
+ const main=doc.querySelector('nav[role="tablist"]');
+ const oldButtons=[...main.querySelectorAll(':scope > button')];
+ const section=name=>doc.querySelector('section[role="tabpanel"][aria-label="'+name+'"]');
+ const data=section('Daten'), resources=section('Inspiration'), memory=section('Gedächtnis'), instructions=section('Anweisungen');
+ const self=section('Selbsthilfe'), food=section('Ernährung'), successes=section('Erfolge'), insights=section('Erkenntnisse');
+ if(![data,resources,memory,instructions,self,food,successes,insights].every(Boolean)||oldButtons.length!==8)throw Error('Navigationsvorlage ist nicht kompatibel');
+ resources.id='coach-resources'; memory.id='coach-memory'; instructions.id='coach-instructions';
+ const rnav=resources.querySelector(':scope > .subnav'), mnav=memory.querySelector(':scope > .subnav');
+ const makeTab=(label,id,panel)=>{
+   panel.id=id;panel.setAttribute('aria-labelledby',id+'-tab');panel.hidden=true;
+   const button=doc.createElement('button');button.type='button';button.id=id+'-tab';button.textContent=label;
+   button.setAttribute('role','tab');button.setAttribute('aria-controls',id);button.setAttribute('aria-selected','false');button.tabIndex=-1;return button;
+ };
+ const selfTab=makeTab('Selbsthilfe','resource-selfhelp',self), foodTab=makeTab('Kleiner Hunger','coach-nutrition',food);
+ rnav.setAttribute('aria-label','Ressourcenansichten');rnav.append(selfTab,foodTab); resources.append(self,food);
+ const successTab=makeTab('Erfolge','memory-successes',successes), insightTab=makeTab('Erkenntnisse','memory-insights',insights);
+ const conversation=mnav.querySelector('#memory-conversations-tab'), situations=mnav.querySelector('#memory-situations-tab'), development=mnav.querySelector('#memory-development-tab');
+ mnav.replaceChildren(successTab,insightTab,situations,development,conversation);memory.append(successes,insights);
+ // The raw tables remain available to existing chart scripts but no longer have a visible tab.
+ const raw=doc.getElementById('memory-fddb');raw.hidden=true;raw.removeAttribute('role');raw.removeAttribute('aria-labelledby');raw.setAttribute('aria-hidden','true');
+ for(const group of [rnav,mnav]){
+   [...group.children].forEach((button,i)=>{button.setAttribute('aria-selected',String(i===0));button.tabIndex=i===0?0:-1;doc.getElementById(button.getAttribute('aria-controls')).hidden=i!==0;});
+ }
+ const labels=['Daten','Ressourcen','Gedächtnis','Anweisungen'], panels=[data,resources,memory,instructions], buttons=[oldButtons[0],oldButtons[1],oldButtons[6],oldButtons[7]];
+ main.id='coach-main-nav';main.setAttribute('aria-label','Hauptnavigation');main.replaceChildren(...buttons);
+ buttons[2].querySelector('svg').innerHTML='<path d="M12 7v14M3 4h4a5 5 0 0 1 5 3 5 5 0 0 1 5-3h4v15h-4a5 5 0 0 0-5 2 5 5 0 0 0-5-2H3z"/>';
+ buttons.forEach((button,i)=>{
+   const icon=button.querySelector('svg'), label=doc.createElement('span');label.textContent=labels[i];button.replaceChildren(icon,label);
+   button.id='coach-main-tab-'+i;button.setAttribute('aria-controls',panels[i].id);button.setAttribute('aria-selected',String(i===0));button.tabIndex=i===0?0:-1;
+   panels[i].dataset.mainPanel='true';panels[i].setAttribute('aria-labelledby',button.id);panels[i].hidden=i!==0;
+ });
+ // Keep the main navigation before the template scripts so initial listeners can bind.
+ const care=[...instructions.querySelectorAll('.instruction-group')].find(group=>group.querySelector('h3')?.textContent.trim()==='Seitenpflege');
+ if(!care)throw Error('Seitenpflege fehlt');
+ const settings=doc.createElement('button');settings.type='button';settings.id='coach-connection-settings';settings.textContent='⚙ Verbindungseinstellungen';care.append(settings);
+ const script=doc.createElement('script');script.textContent='('+coachNavigationInteractions.toString()+')();';doc.body.append(script);
+}
+function coachNavigationInteractions(){
+ const main=document.getElementById('coach-main-nav'), groups=[main,...document.querySelectorAll('.subnav')];
+ const send=(type,extra={})=>parent.postMessage({type,...extra},'*');
+ function snapshot(){return Object.fromEntries(groups.map(group=>[group===main?'main':group.parentElement.id,group.querySelector('[aria-selected="true"]')?.id]));}
+ for(const button of main.querySelectorAll('button')){
+   button.addEventListener('click',()=>{for(const item of main.children)item.tabIndex=item===button?0:-1;window.scrollTo(0,0);});
+   button.addEventListener('keydown',event=>{
+     const buttons=[...main.children], index=buttons.indexOf(button), last=buttons.length-1;
+     const target=event.key==='ArrowRight'?(index+1)%buttons.length:event.key==='ArrowLeft'?(index+last)%buttons.length:event.key==='Home'?0:event.key==='End'?last:-1;
+     if(target<0)return;event.preventDefault();buttons[target].click();buttons[target].focus();
+   });
+ }
+ let restoring=false;
+ for(const group of groups)group.addEventListener('click',event=>{
+   if(!restoring&&event.target.closest('button[role="tab"]'))send('fitcoach-nav',{state:snapshot()});
+ });
+ window.addEventListener('message',event=>{
+   if(event.source!==parent||event.data?.type!=='fitcoach-restore')return;
+   restoring=true;for(const group of groups.slice(1)){const id=event.data.state?.[group.parentElement.id];const b=id&&document.getElementById(id);if(b&&group.contains(b))b.click();}
+   const b=document.getElementById(event.data.state?.main||'');if(b&&main.contains(b))b.click();restoring=false;
+ });
+ document.getElementById('coach-connection-settings').onclick=()=>send('fitcoach-settings');
+ let start=null,armed=false;
+ const indicator=document.createElement('div');indicator.id='coach-refresh-indicator';indicator.hidden=true;indicator.setAttribute('role','status');document.body.append(indicator);
+ document.addEventListener('touchstart',event=>{
+   const t=event.touches[0];start=event.touches.length===1&&window.scrollY<=1&&!event.target.closest('button,input,textarea,select,svg,.timeline,.tablewrap')?{x:t.clientX,y:t.clientY}:null;armed=false;
+ },{passive:true});
+ document.addEventListener('touchmove',event=>{
+   if(!start||event.touches.length!==1)return;const t=event.touches[0],dy=t.clientY-start.y,dx=Math.abs(t.clientX-start.x);
+   if(dx>35||dy<0){start=null;indicator.hidden=true;return;}
+   if(dy>20&&dy>dx*1.4){if(event.cancelable)event.preventDefault();armed=dy>=85;indicator.textContent=armed?'Loslassen zum Aktualisieren':'Zum Aktualisieren ziehen';indicator.hidden=false;}
+ },{passive:false});
+ const finish=event=>{if(armed&&event.type==='touchend'){indicator.textContent='Aktualisiere …';send('fitcoach-refresh');setTimeout(()=>{indicator.hidden=true},3000);}else indicator.hidden=true;start=null;armed=false;};
+ document.addEventListener('touchend',finish,{passive:true});document.addEventListener('touchcancel',finish,{passive:true});
+ send('fitcoach-ready');
+}
+
 function renderCoach(db){
  const query=(sql)=>{const a=db.exec(sql)[0];return a?a.values.map(row=>Object.fromEntries(a.columns.map((k,i)=>[k,row[i]]))):[]};
  const snapshot=query('SELECT html FROM original_snapshot LIMIT 1')[0];
@@ -578,6 +654,9 @@ function renderCoach(db){
     .replace("dot.setAttribute('fill',v.note?'#fff':'#49434F')","dot.setAttribute('fill',v.note==='Reisewaage'?'#7588AE':v.note?'#fff':'#49434F')")
     .replace("dot.setAttribute('stroke',v.note?'#719EA5':'white')","dot.setAttribute('stroke',v.note==='Reisewaage'?'#7588AE':v.note?'#719EA5':'white')");
   }
+  if(sc.textContent.includes("tabs([...document.querySelectorAll('nav > button')]")){
+   sc.textContent=sc.textContent.replace("tabs([...document.querySelectorAll('nav > button')],[...document.querySelectorAll('section[role=tabpanel]')]);","tabs([...document.querySelectorAll('#coach-main-nav > button')],[...document.querySelectorAll('section[data-main-panel]')]);");
+  }
   if(sc.textContent.includes('async function startHealth()')){
    sc.textContent=coachHealthScript(sc.textContent);
    patched=true;
@@ -629,8 +708,20 @@ function renderCoach(db){
     JSON.stringify(stepDays)+','+JSON.stringify(stepsPerKm)+');})();';
   doc.body.append(calculatorScript);
  }
+ coachNavigation(doc);
  // Scoped touch interaction styles; keyboard focus stays visible.
  const timelineStyle=doc.createElement('style');timelineStyle.textContent=`
+html,body{overscroll-behavior-y:contain}
+body{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))!important}
+#coach-main-nav{position:fixed!important;top:auto!important;bottom:0;left:0;right:0;z-index:100;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;background:#E7DFE8;border:0;border-top:1px solid #C9BBC8;padding:5px 4px calc(5px + env(safe-area-inset-bottom,0px));box-shadow:0 -3px 12px #49434F10}
+#coach-main-nav button{min-width:0;max-width:100%;margin:0;padding:8px 1px;gap:5px;border:0;border-radius:10px;color:#49434F;background:transparent;font-size:clamp(9px,2.85vw,13px);font-weight:500;line-height:1.25}
+#coach-main-nav button .navicon{width:24px;height:24px}
+#coach-main-nav button span{white-space:nowrap}
+#coach-main-nav button[aria-selected=true],#coach-main-nav button[aria-selected=true]:hover{background:#876681;color:#fff;font-weight:600}
+#coach-main-nav button[aria-selected=true]:after{display:none}
+#coach-resources>section,#coach-memory>section{padding:0}
+#coach-connection-settings{display:block;margin:12px 0 0;border:1px solid #C9BBC8;border-radius:10px;padding:8px 12px;background:#F1EDF2;color:#49434F}
+#coach-refresh-indicator{position:fixed;top:4px;left:50%;transform:translateX(-50%);z-index:200;background:#49434F;color:white;padding:6px 12px;border-radius:20px;font-size:13px;white-space:nowrap}
 #data-calculator .stepcalc{background:#F1EDF2;color:#49434F;border:1px solid #719EA5;border-radius:16px;padding:clamp(10px,3vw,18px);font-variant-numeric:tabular-nums}
 #data-calculator .stepcalc-values{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:5px;text-align:center;align-items:end}
 #data-calculator .stepcalc-values small{font-size:clamp(11px,3.35vw,14px)}
