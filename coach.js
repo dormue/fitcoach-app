@@ -1,3 +1,360 @@
+// Only derived balances use the new source. Original rows stay available in memory.
+function coachBalances(food, daily, cutoff) {
+  const byDate=new Map(daily.map(row=>[row.date,row]));
+  return food.map(row=>{
+    if(row.date<cutoff)return row;
+    const day=byDate.get(row.date);
+    const active=day?.partial_day===0 && Number.isFinite(day.calories_active) && day.calories_active>=0 ? day.calories_active : null;
+    const net=active!=null && Number.isFinite(row.eaten_kcal) ? row.eaten_kcal-active : null;
+    const deviation=net!=null && Number.isFinite(row.calorie_goal) ? net-row.calorie_goal : null;
+    return {...row,activity_kcal:active,net_kcal:net,deviation_kcal:deviation};
+  });
+}
+
+// This function runs in the isolated document, alongside healthHistory.
+function coachActivities(fddb) {
+  const {rows,days,cutoff}=health.workouts;
+  const fetched=new Set(days);
+  const climbing=s=>/boulder|climb|kletter/i.test(s);
+  const sport={
+    indoor_cycling:'Radfahren indoor',virtual_ride:'Virtuelles Radfahren',cycling:'Radfahren draußen',
+    road_biking:'Rennradfahren',mountain_biking:'Mountainbiken',gravel_cycling:'Gravelbike',
+    running:'Laufen',treadmill_running:'Laufband',trail_running:'Trailrunning',indoor_running:'Laufen indoor',
+    fitness_equipment:'Fitnessgerät',elliptical:'Crosstrainer',indoor_cardio:'Kardio indoor',cardio:'Kardio',
+    bouldering:'Bouldern',indoor_climbing:'Klettern indoor',rock_climbing:'Felsklettern',climbing:'Klettern',
+    hiking:'Wandern',walking:'Gehen',swimming:'Schwimmen',lap_swimming:'Bahnschwimmen',
+    rowing:'Rudern',indoor_rowing:'Rudern indoor',strength_training:'Krafttraining',activity:'Aktivität'
+  };
+  const events=[];
+  for(const row of rows){
+    const t=Date.parse(row.start_utc), b=Date.parse(row.end_utc);
+    if(!(t<b))continue;
+    const kind=String(row.type_key||'activity').toLowerCase();
+    const recorded=health.parse(row.timer_seconds);
+    const timer=recorded>0?recorded:NaN;
+    let spans=[];
+    if(row.intervals_json){
+      try{
+        const list=JSON.parse(row.intervals_json).map(([s,e])=>[Date.parse(s),Date.parse(e)]);
+        if(list.every(([s,e],i)=>s<e && s>=t-3000 && e<=b+3000 && (!i||s>=list[i-1][1])) &&
+           Math.abs(list.reduce((ms,[s,e])=>ms+e-s,0)-timer*1000)<=3000)spans=list;
+      }catch{ /* Invalid timer markers fall back to the original elapsed interval. */ }
+    }
+    events.push({t,b,d:health.day(t),kind:'activity',source:'Garmin',climbing:climbing(kind),
+      name:Object.hasOwn(sport,kind)?sport[kind]:kind.replace(/_/g,' ').replace(/^./,ch=>ch.toUpperCase()),
+      timer,spans,kcal:health.parse(row.active_kcal)});
+  }
+  const historic=fddb.filter(e=>{
+    if(e.d>=cutoff)return false;
+    const climb=climbing(e.name);
+    // Retain legacy climbing until a Garmin climbing entry covers the day.
+    return (climb||!fetched.has(e.d))&&!events.some(v=>v.d===e.d&&v.climbing===climb);
+  }).map(e=>({...e,source:'FDDB',climbing:climbing(e.name),spans:[],timer:(e.b-e.t)/1000}));
+  return [...events,...historic].sort((x,y)=>x.t-y.t);
+}
+
+function coachHealthScript(script){
+  const start=script.indexOf('function healthHistory(root){');
+  const end=script.indexOf('function healthStatistics(){',start);
+  if(start<0 || end<=start)throw Error('Vorlage für den Tagesverlauf fehlt');
+  script=script.slice(0,start)+coachActivities.toString()+'\n'+healthHistory.toString()+'\n'+script.slice(end);
+  const upgrade=(from,to)=>{
+    if(script.split(from).length!==2)throw Error('Gesundheitsvorlage ist nicht kompatibel');
+    script=script.replace(from,()=>to);
+  };
+  const payload=script.match(/const raw=atob\(document\.querySelector\('#health-source'\).textContent\);[\s\S]*?health.ingest\(JSON.parse\(await new Response\(stream\).text\(\)\)\);/);
+  if(!payload)throw Error('Gesundheitsdaten-Vorlage fehlt');
+  upgrade(payload[0],`const payload=JSON.parse(document.querySelector('#health-source').textContent);
+    health.workouts=payload[3];
+    health.ingest(payload);`);
+  upgrade("Date.parse(d+'T'+clock+':00+01:00')","health.time(d,clock)");
+  upgrade('return {meals,activities,daily,weight};','return {meals,activities:coachActivities(activities),daily,weight};');
+  upgrade("activity:sum(a.map(e=>Number.isFinite(e.b)?(e.b-e.t)/minute:NaN))",
+    "activity:a.length?(a.every(e=>Number.isFinite(e.timer))?sum(a.map(e=>e.timer/60)):NaN):(health.workouts.days.includes(d)?0:NaN)");
+  upgrade('activityEnergy:sum(a.map(e=>e.kcal))',
+    "activityEnergy:d<health.workouts.cutoff?food[2]:(r.partial_day==='0'&&parse(r.calories_active)>=0?parse(r.calories_active):NaN)");
+  upgrade("activity:'FDDB-Aktivitätsdauer (min)',activityEnergy:'Aktivität (kcal)'",
+    "activity:'Trainingsdauer (min)',activityEnergy:'Aktivitätsenergie (kcal)'");
+  return script;
+}
+
+// Keep all four panels on one Berlin-time scale, including 23- and 25-hour days.
+function healthHistory(root){
+  const H=health, source=H.other(), fmt=(v,n=0)=>H.fmt(v,n), clock=t=>H.clock.format(t);
+  const last=[...H.summaries].filter(([,r])=>r.partial_day==='0').at(-1)?.[0]??H.day(Date.now());
+  const weekday=new Intl.DateTimeFormat('de-DE',{weekday:'short',timeZone:'Europe/Berlin'});
+  const hours=minutes=>Number.isFinite(minutes)?Math.floor(minutes/60)+':'+String(minutes%60).padStart(2,'0')+' h':'—';
+  const contains=(e,t)=>e.t<=t&&t<e.b;
+  const visible={night:true,activity:true};
+  root.innerHTML=`<div class="tools history-nav">
+    <button type="button" data-move="-1" aria-label="Vortag">‹</button>
+    <span class="history-date"><span class="history-weekday" aria-live="polite"></span><input aria-label="Bezugsdatum" type="date" name="date"></span>
+    <button type="button" data-move="1" aria-label="Folgetag">›</button>
+  </div><div class="tools history-layers">
+    <button type="button" name="nightLayer" data-layer="night" aria-pressed="true">Schlaf</button>
+    <button type="button" name="activityLayer" data-layer="activity" aria-pressed="true">Aktivitäten</button>
+  </div><div class="timeline"><svg tabindex="0" role="group" aria-label="Synchronisierte Tageswerte"></svg></div>
+  <small class="history-note" role="status"></small>`;
+  const date=root.querySelector('[name="date"]'), svg=root.querySelector('svg'), timeline=root.querySelector('.timeline');
+  date.value=last;
+  timeline.addEventListener('selectstart',e=>e.preventDefault());
+  timeline.addEventListener('contextmenu',e=>e.preventDefault());
+  const tips=Array.from({length:4},()=>{
+    const el=document.createElement('div');
+    el.className='history-tip';el.setAttribute('role','tooltip');el.hidden=true;
+    timeline.append(el);return el;
+  });
+  const icons={
+    hr:'M1 9h4l2-5 3 10 3-7 2 2h4', stress:'M11 1 4 11h5l-1 8 8-11h-5z',
+    bb:'M2 5h14v10H2z M16 8h2v4h-2 M5 10h8',
+    steps:'M5 11c-2 0-3-3-3-5s1-4 3-4 3 2 3 4-1 5-3 5z M3 14h4 M13 16c-2 0-3-3-3-5s1-4 3-4 3 2 3 4-1 5-3 5z M11 19h4',
+    floors:'M2 18h5v-5h5V8h5V3 M8 3H2v6 M2 3l6 6',
+    kcal:'M2 2v5a3 3 0 0 0 6 0V2 M5 2v16 M15 18V2c-4 2-4 8 0 8',
+    hc:'M4 16a4 4 0 0 1 0-6l6-6a4 4 0 0 1 6 6l-6 6a4 4 0 0 1-6 0z M7 7l6 6'
+  };
+  const c={hr:'#466F79',bb:'#665183',stress:'#AD574F',steps:'#416F60',floors:'#665183',hc:'#79518D',kcal:'#995E55'};
+  function draw(){
+    const d=date.value;
+    if(!d)return;
+    root.querySelector('.history-weekday').textContent=weekday.format(Date.parse(d+'T12:00:00Z')).replace(/\.$/,'');
+    const a=H.time(d), b=H.time(H.shift(d,1)), span=b-a;
+    const summary=H.summary(d,source), sleep=hours(Math.round(summary.sleep*60));
+    const food=source.daily.get(d), deviation=food?.[4];
+    const notes=[];
+    if(summary.partial)notes.push('Garmin-Tag unvollständig.');
+    if(d>=H.workouts.cutoff&&!Number.isFinite(deviation)){
+      if(!Number.isFinite(summary.activityEnergy))notes.push('Tagesbilanz offen. Garmin-Aktivitätskalorien fehlen.');
+      else notes.push('Tagesbilanz offen. FDDB-Tageswerte fehlen.');
+    }
+    root.querySelector('.history-note').textContent=notes.join(' ');
+    svg.setAttribute('aria-label','Tagesverlauf. Schlafdauer '+sleep+'. Mit den Pfeiltasten Zeit auswählen.');
+    tips.forEach(el=>el.hidden=true);
+
+    const points=key=>(H.series.get(key)??[]).filter(e=>e.t>=a&&e.t<b);
+    const values=list=>H.finite(list.map(e=>e.v));
+    const hr=points('heart_rate_bpm'), bb=points('body_battery'), stress=points('stress');
+    const steps=points('steps').filter(e=>e.t<e.b), floors=points('floors_ascended').filter(e=>e.t<e.b&&e.v>=0);
+    const doses=H.doses.filter(e=>e.t>=a&&e.t<b&&e.name==='Hydrocortison'&&Number.isFinite(e.v));
+    const meals=source.meals.filter(e=>e.t>=a&&e.t<b&&Number.isFinite(e.kcal));
+    const active=steps.filter(e=>['active','highlyActive'].includes(e.status));
+    const workouts=source.activities.filter(e=>e.t<b&&e.b>a);
+    const blocks=workouts.flatMap(event=>(event.spans.length?event.spans:[[event.t,event.b]])
+      .map(([t,b])=>({t,b,event}))).filter(e=>e.t<b&&e.b>a);
+    const nights=[...H.summaries.values()].map(r=>({t:Date.parse(r.sleep_start_utc),b:Date.parse(r.sleep_end_utc)}))
+      .filter(e=>e.t<b&&e.b>a);
+    const hrValues=values(hr), bbValues=values(bb), stressValues=values(stress).filter(v=>v>=0&&v<=100);
+    const eaten=Number.isFinite(food?.[1])?food[1]:H.sum(meals.map(e=>e.kcal));
+    const budget=Number.isFinite(deviation)?(deviation<0?'−':deviation>0?'+':'')+fmt(Math.abs(deviation)):'—';
+    const energy=Number.isFinite(eaten)?fmt(eaten)+' ('+budget+')':'—';
+    const W=Math.max(250,Math.round(svg.clientWidth||720)), compact=W<480;
+    const left=compact?24:38, right=W-(compact?Math.max(93,energy.length*7.5+11):Math.max(124,energy.length*9.9+16));
+    const top=4, gap=compact?10:14, base=compact?93:Math.min(135,Math.round(W*.18)+9);
+    const panels=[.94,1.08,1.1,1.16].map((ratio,i)=>({i,h:Math.round(base*ratio)}));
+    let first=top;
+    for(const p of panels){p.y=first;p.end=p.y+p.h;first=p.end+gap;}
+    const [pulse,battery,motion,intake]=panels;
+    const bottom=intake.end, height=bottom+44, x=t=>left+(right-left)*(t-a)/span;
+    const text=(xx,yy,value,size,color,weight=400,align='start')=>
+      `<text x="${xx}" y="${yy}" text-anchor="${align}" font-size="${size}" font-weight="${weight}" fill="${color}">${H.esc(value)}</text>`;
+    const rect=(xx,yy,w,h,fill,extra='')=>w>0&&h>0?
+      `<rect x="${xx}" y="${yy}" width="${w}" height="${h}" fill="${fill}" ${extra}/>`:'';
+    const line=(xx,y,xx2,y2,color,extra='')=>`<line x1="${xx}" x2="${xx2}" y1="${y}" y2="${y2}" stroke="${color}" ${extra}/>`;
+    const ticks=[{t:a,num:0}];
+    for(let t=a+60*H.minute;t<b;t+=60*H.minute){
+      const num=Number(clock(t).slice(0,2));
+      if(num%(compact?4:2)===0&&ticks.at(-1).num!==num)ticks.push({t,num});
+    }
+    ticks.push({t:b,num:24});
+    let out='';
+    for(const p of panels){
+      const band=(e,fill)=>rect(x(Math.max(e.t,a)),p.y,x(Math.min(e.b,b))-x(Math.max(e.t,a)),p.h,fill);
+      out+=`<g class="history-panel" data-panel="${p.i}">`+rect(left,p.y,right-left,p.h,'#F8FAFA');
+      if(visible.night)for(const e of nights)out+=band(e,'#DFEFF0');
+      if(visible.activity){
+        for(const e of active)out+=band(e,'#E7DEEB');
+        for(const e of blocks)out+=band(e,p===motion?(e.event.climbing?'#F8C99F':'#B1D9F3'):'#E7DEEB');
+      }
+      for(const tick of ticks)out+=line(x(tick.t),p.y,x(tick.t),p.end,'#B6B4C24A');
+      out+=rect(left,p.y,right-left,p.h,'none','stroke="#DEE7E8"')+'</g>';
+    }
+    function plotLine(data,y,maxMinutes,tone,thickness){
+      let last=null,path='',count=0;
+      function flush(){
+        if(count===1)out+=`<circle cx="${x(last.t)}" cy="${y(last.v)}" r="1.5" fill="${tone}"/>`;
+        else if(count>1)out+=`<path d="${path}" stroke="${tone}" stroke-width="${thickness}" fill="none" stroke-linejoin="round" stroke-linecap="round"/>`;
+        last=null;path='';count=0;
+      }
+      for(const e of data){
+        if(!Number.isFinite(e.v)){flush();continue;}
+        if(last&&e.t-last.t>maxMinutes*H.minute)flush();
+        path+=(count?'L':'M')+x(e.t).toFixed(2)+' '+y(e.v).toFixed(2);count++;last=e;
+      }
+      flush();
+    }
+    const lo=Math.max(0,Math.min(...hrValues)-5),hi=Math.max(...hrValues)+5;
+    plotLine(hr,v=>pulse.end-(v-lo)*(pulse.h-20)/(hi-lo),2,c.hr,compact?1:1.45);
+    out+='<g class="history-sleep-duration" transform="translate('+(left+7)+' '+(top+5)+')">'+
+      '<path d="M9 10A5 5 0 0 1 4 2a5 5 0 1 0 5 8Z" fill="none" stroke="#466F79" stroke-width="1.2"/>'+
+      text(14,10,sleep,compact?11:13,c.hr,600)+'</g>';
+    const y100=v=>battery.end-v*(battery.h-4)/100;
+    for(const e of stress){
+      if(!(e.v>=0&&e.v<=100))continue;
+      const w=x(Math.min(e.t+3*H.minute,b))-x(e.t);
+      out+=rect(x(e.t),y100(e.v),w*.94,battery.end-y100(e.v),e.v<=25?'#8FBFC5':'#D0928D');
+    }
+    plotLine(bb,y100,3,c.bb,compact?1.8:2.7);
+    const mid=motion.y+Math.round(motion.h*.63);
+    function bars(data,extent,below,fill){
+      const max=Math.max(1,...values(data));
+      for(const e of data){
+        if(!(e.v>0))continue;
+        const h=Math.max(.8,e.v*extent/max), w=x(Math.min(b,e.b))-x(e.t);
+        out+=rect(x(e.t)+w*.055,below?mid:mid-h,w*.89,h,fill);
+      }
+    }
+    bars(steps,mid-motion.y-6,false,'#699587');
+    bars(floors,motion.end-mid-5,true,c.floors);
+    out+=line(left,mid,right,mid,'#81A299');
+    const hcMax=Math.max(12.5,Math.ceil(Math.max(...values(doses))*1.2/2.5)*2.5);
+    const yDose=v=>intake.end-(intake.h-3)*v/hcMax;
+    for(let i=1;i<5;i++)out+=line(left,yDose(i*hcMax/5),right,yDose(i*hcMax/5),'#79518D44','stroke-dasharray="3 4"');
+    const maxKcal=Math.max(1,...meals.map(e=>e.kcal)), barWidth=compact?5:9;
+    for(const e of meals){
+      const h=(intake.h-9)*e.kcal/maxKcal;
+      out+=rect(Math.min(right-barWidth,Math.max(left,x(e.t)-barWidth/2)),intake.end-h,barWidth,h,'#995E55','opacity=".74"');
+    }
+    for(const e of doses){
+      const xx=x(e.t),yy=yDose(e.v);
+      out+=line(xx,intake.end,xx,yy,'#977CA6','stroke-width="1.5"');
+      out+=`<g class="hc-dose" transform="translate(${xx} ${yy}) rotate(-35) scale(${compact ? .85 : 1})">
+        <rect x="-10" y="-5" width="20" height="10" rx="5" stroke="#fff" stroke-width="1.5" fill="${c.hc}"/>
+        <line y1="-5" y2="5" stroke="#fff" stroke-width="1.5"/></g>`;
+    }
+    function stat(p,ratio,k,title,value,unit){
+      const center=p.y+Math.round(ratio*p.h), start=right+(compact?6:12);
+      const size=k==='kcal'?(compact?11.5:15):(compact?14:17);
+      out+=`<g class="track-icon" role="img" aria-label="${H.esc(title)}" transform="translate(${compact?0:5} ${center-10})">
+        <title>${H.esc(title)}</title><path d="${icons[k]}" stroke="${c[k]}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>`;
+      out+=text(start,center-2,value,size,c[k],650)+text(start,center+(compact?11:15),unit,compact?10.5:13,c[k]);
+    }
+    stat(pulse,.5,'hr','Herzfrequenz',fmt(H.avg(hrValues)),'Ø bpm');
+    stat(battery,.26,'bb','Body Battery',bbValues.length?fmt(Math.min(...bbValues))+'–'+fmt(Math.max(...bbValues)):'—','Min–Max');
+    stat(battery,.75,'stress','Stress',fmt(H.avg(stressValues)),'Ø Stress');
+    stat(motion,.28,'steps','Schritte',fmt(Number.isFinite(summary.steps)?summary.steps:H.sum(values(steps))),'Schritte');
+    stat(motion,.76,'floors','Etagen aufwärts',fmt(H.sum(values(floors)),1),'Etagen ↑');
+    stat(intake,.27,'hc','Hydrocortison',fmt(summary.HC,2),'mg');
+    stat(intake,.74,'kcal','Mahlzeiten und Tagesbilanz',energy,'kcal');
+    for(const tick of ticks)out+=text(x(tick.t),bottom+15,tick.num,compact?10:12,'#49434F',400,'middle');
+    svg.setAttribute('viewBox',`0 0 ${W} ${height}`);
+    svg.innerHTML=out+`<line class="cursor" y1="${top}" y2="${bottom}" stroke="#49434F" stroke-dasharray="3 3" visibility="hidden"/>
+      <g class="cursor-time" visibility="hidden" pointer-events="none"><rect x="-23" y="${bottom+19}" width="46" height="21" rx="5" fill="#FEFFFF" stroke="#DCE7E8"/>
+      <text y="${bottom+33}" text-anchor="middle" fill="#49434F" font-size="12"></text></g>`;
+    const cursor=svg.querySelector('.cursor'), cursorTime=svg.querySelector('.cursor-time');
+    let fraction=.5;
+    function clear(){
+      cursor.setAttribute('visibility','hidden');cursorTime.setAttribute('visibility','hidden');
+      tips.forEach(el=>el.hidden=true);
+    }
+    function inspect(f){
+      const box=svg.getBoundingClientRect();
+      if(!box.width||!box.height)return;
+      fraction=Math.max(0,Math.min(1,f));
+      const t=a+fraction*span,xx=x(t);
+      cursor.setAttribute('x1',xx);cursor.setAttribute('x2',xx);cursor.setAttribute('visibility','visible');
+      cursorTime.setAttribute('transform',`translate(${xx} 0)`);
+      cursorTime.querySelector('text').textContent=t===b?'24:00':clock(t);
+      cursorTime.setAttribute('visibility','visible');
+      const read=[[],[],[],[]];
+      const nearest=(list,tolerance)=>list.reduce((best,e)=>Math.abs(e.t-t)<=tolerance&&
+        (!best||Math.abs(e.t-t)<Math.abs(best.t-t))?e:best,null);
+      const startEnd=e=>clock(e.t)+'–'+clock(e.b);
+      const reading=(i,label,v,unit='')=>{if(Number.isFinite(v))read[i].push(label+' '+fmt(v,1)+unit);};
+      reading(0,'HF',nearest(hr,H.minute)?.v,' bpm');
+      if(visible.night)for(const n of nights)if(contains(n,t))read[0].push('Schlaf '+startEnd(n));
+      reading(1,'Body Battery',nearest(bb,1.5*H.minute)?.v);
+      const stressAt=stress.find(e=>e.t<=t&&t<e.t+3*H.minute);
+      if(stressAt?.v>=0&&stressAt.v<=100)reading(1,stressAt.v<=25?'Erholung':'Stress',stressAt.v);
+      const step=steps.find(e=>contains(e,t)), floor=floors.find(e=>contains(e,t));
+      if(step||floor)read[2].push(startEnd(step||floor));
+      if(Number.isFinite(step?.v))read[2].push(fmt(step.v)+' Schritte');
+      if(Number.isFinite(floor?.v))read[2].push(fmt(floor.v,1)+' Etagen ↑');
+      if(visible.activity){
+        const hits=blocks.filter(e=>contains(e,t));
+        if(!hits.length&&active.some(e=>contains(e,t)))read[2].push(step?.status==='highlyActive'?'Sehr aktiv':'Aktiv');
+        for(const {event:e} of hits){
+          const name=e.name.replace(/\s+\([^)]*\bkcal\b[^)]*\)$/i,'').trim();
+          read[2].push(name+' · '+e.source,startEnd(e));
+          const elapsed=(e.b-e.t)/1000;
+          if(Number.isFinite(e.timer)){
+            read[2].push(fmt(e.timer/60,1)+' min aktiv'+(elapsed-e.timer>1?' · '+fmt(elapsed/60,1)+' min gesamt':''));
+            if(elapsed-e.timer>1&&!e.spans.length)read[2].push('Pausenzeiten unbekannt');
+          }else read[2].push(fmt(elapsed/60,1)+' min gesamt');
+        }
+      }
+      const proximity=span/(right-left);
+      const nearDose=nearest(doses,Math.min(35*H.minute,proximity*9));
+      const meal=nearest(meals,Math.min(25*H.minute,proximity*(barWidth/2+2)));
+      if(nearDose)for(const e of doses.filter(e=>e.t===nearDose.t))read[3].push(clock(e.t)+' · HC '+fmt(e.v,2)+' mg');
+      if(meal){
+        read[3].push(clock(meal.t)+' · '+fmt(meal.kcal)+' kcal');
+        reading(3,'Kohlenhydrate',meal.carb,' g');reading(3,'Protein',meal.protein,' g');reading(3,'Fett',meal.fat,' g');
+      }
+      const px=xx*box.width/W;
+      tips.forEach((el,i)=>{
+        el.hidden=!read[i].length;
+        if(el.hidden)return;
+        el.textContent=read[i].join('\n');
+        const side=px+8+el.offsetWidth<=box.width?px+8:px-8-el.offsetWidth;
+        const p=panels[i], center=(p.y+p.h/2)*box.height/height;
+        el.style.left=Math.max(0,Math.min(side,box.width-el.offsetWidth))+'px';
+        el.style.top=Math.max(0,Math.min(center-el.offsetHeight/2,box.height-el.offsetHeight))+'px';
+      });
+    }
+    function pointer(e){
+      const box=svg.getBoundingClientRect();
+      if(!box.width)return;
+      const px=(e.clientX-box.left)*W/box.width;
+      if(px<left||px>right){clear();return;}
+      inspect((px-left)/(right-left));
+    }
+    svg.onpointerdown=e=>{
+      if(e.pointerType==='touch'){
+        if(!e.isPrimary)return;
+        if(e.cancelable)e.preventDefault();
+        svg.setPointerCapture?.(e.pointerId);
+      }
+      pointer(e);
+    };
+    svg.onpointermove=pointer;
+    svg.onpointerleave=e=>{if(e.pointerType!=='touch')clear();};
+    svg.onpointercancel=svg.onblur=clear;
+    svg.onkeydown=e=>{
+      if(e.key==='Escape'){clear();return;}
+      const move={ArrowLeft:-1,ArrowRight:1,Home:0,End:0}[e.key];
+      if(move==null)return;
+      e.preventDefault();
+      inspect(move?fraction+move*(e.shiftKey?15:1)*H.minute/span:e.key==='Home'?0:1);
+    };
+  }
+  let observed=0;
+  new ResizeObserver(([entry])=>{
+    const width=entry.contentRect.width;
+    if(width>0&&width!==observed){observed=width;draw();}
+  }).observe(svg);
+  date.addEventListener('change',draw);
+  root.querySelectorAll('[data-layer]').forEach(button=>button.onclick=()=>{
+    const key=button.dataset.layer;
+    visible[key]=!visible[key];
+    button.setAttribute('aria-pressed',String(visible[key]));
+    draw();
+  });
+  root.querySelectorAll('[data-move]').forEach(button=>button.onclick=()=>{
+    date.value=H.shift(date.value||last,+button.dataset.move);
+    draw();
+  });
+  draw();
+}
+
 
 function renderCoach(db){
  const query=(sql)=>{const a=db.exec(sql)[0];return a?a.values.map(row=>Object.fromEntries(a.columns.map((k,i)=>[k,row[i]]))):[]};
@@ -16,7 +373,34 @@ function renderCoach(db){
  }
  fill(doc.querySelector('#weighttable'),query('SELECT * FROM weight ORDER BY date DESC'),['date','weight_kg'],true);
  fill(doc.querySelector('#cycletable'),query('SELECT * FROM cycle ORDER BY menstruation_start DESC'),['menstruation_start','menstruation_end','pms_start_observed']);
- fill(doc.querySelector('#dailytable'),query('SELECT * FROM fddb_daily ORDER BY date DESC'),['date','calorie_goal','eaten_kcal','activity_kcal','net_kcal','deviation_kcal','carbs_g','fat_g','protein_g']);
+ const cutoff='2026-12-28';
+ const food=query('SELECT * FROM fddb_daily ORDER BY date DESC');
+ const daily=query('SELECT * FROM garmin_daily ORDER BY date');
+ const balance=coachBalances(food,daily,cutoff);
+ const colsDaily=['date','calorie_goal','eaten_kcal','activity_kcal','net_kcal','deviation_kcal','carbs_g','fat_g','protein_g'];
+ const dailyTable=doc.querySelector('#dailytable');
+ fill(dailyTable,balance,colsDaily);
+ const caption=doc.createElement('caption');
+ caption.textContent='Aktivitätskalorien bis 27.12.2026 aus FDDB, ab 28.12.2026 aus vollständigen Garmin-Tagen. Ein Strich kennzeichnet fehlende Werte.';
+ caption.style.cssText='caption-side:top;text-align:left;font-size:13px;color:#716474;white-space:normal';
+ dailyTable.prepend(caption);
+ if(food.some(row=>row.date>=cutoff)){
+  const details=doc.createElement('details'), heading=doc.createElement('summary');
+  heading.textContent='FDDB-Originalwerte';
+  const raw=doc.createElement('table'), wrap=doc.createElement('div');
+  raw.id='fddb-original'; raw.append(dailyTable.rows[0].cloneNode(true)); fill(raw,food,colsDaily);
+  wrap.className='tablewrap'; wrap.append(raw);details.append(heading,wrap);
+  dailyTable.parentElement.after(details);
+ }
+ const note=doc.createElement('small');
+ note.id='balance-note';
+ doc.querySelector('#butterstats').after(note);
+ const available=new Set(query("SELECT name FROM sqlite_master WHERE type='table'").map(r=>r.name));
+ const workouts={
+  cutoff,
+  rows:available.has('garmin_workouts')?query('SELECT date,type_key,start_utc,end_utc,timer_seconds,intervals_json,active_kcal FROM garmin_workouts ORDER BY start_utc'):[],
+  days:available.has('garmin_workout_days')?query('SELECT date FROM garmin_workout_days ORDER BY date').map(r=>r.date):[]
+ };
  const tables=all('#memory-fddb table');
  fill(tables.find(t=>t.rows[0]?.cells[3]?.textContent.includes('Lebensmittel')),query('SELECT * FROM meals ORDER BY date DESC,start_time DESC'),['date','start_time','end_time','description','kcal','carbs_g','fat_g','protein_g']);
  fill(tables.find(t=>t.rows[0]?.cells[3]?.textContent==='Aktivität'),query('SELECT * FROM activities ORDER BY date DESC,start_time DESC'),['date','start_time','end_time','description','kcal']);
@@ -26,6 +410,7 @@ function renderCoach(db){
   const rows=query('SELECT * FROM '+t+' ORDER BY '+(t==='garmin_daily'?'date':'timestamp_utc'));
   return [cols,...rows.map(r=>cols.map(c=>val(r[c])))];
  });
+ columns.push(workouts);
  const data=doc.querySelector('#health-source');if(!data)throw Error('Gesundheitsdaten-Vorlage fehlt');
  data.type='application/json';data.textContent=JSON.stringify(columns).replace(/</g,'\\u003c');
  const content=query('SELECT * FROM coaching_content ORDER BY position,id');
@@ -80,60 +465,25 @@ function renderCoach(db){
     .replace("dot.setAttribute('stroke',v.note?'#719EA5':'white')","dot.setAttribute('stroke',v.note==='Reisewaage'?'#7588AE':v.note?'#719EA5':'white')");
   }
   if(sc.textContent.includes('async function startHealth()')){
-   const before=sc.textContent;
-   sc.textContent=before.replace(/const raw=atob\(document.querySelector\('#health-source'\).textContent\);[\s\S]*?health.ingest\(JSON.parse\(await new Response\(stream\).text\(\)\)\);/,"health.ingest(JSON.parse(document.querySelector('#health-source').textContent));").replace("Date.parse(d+'T'+clock+':00+01:00')","health.time(d,clock)");
-   // Keep the shared day axis compact and show one local-time tooltip at the cursor on the shared axis.
-   const historyPatches=[
-  ["    ['bb','Body Battery','','#77969B'],['steps','Schritte','','#668B80'],","    ['bb','Body Battery','','#77969B'],['steps','Schritte','','#668B80'],\n    ['floors','Etagen aufwärts','','#8A779B'],"],
-  ["const metric={hr:'heart_rate_bpm',stress:'stress',bb:'body_battery',steps:'steps'};","const metric={hr:'heart_rate_bpm',stress:'stress',bb:'body_battery',steps:'steps',floors:'floors_ascended'};"],
-  ["    activity:'M13 3a1.5","    floors:'M2 16h4v-4h4V8h4V4h4 M14 4l4 0 0 4',\n    activity:'M13 3a1.5"],
-  ["          const bw=k==='steps'?Math.max(1,x(e.b)-x(e.t)):8;\n          chart+='<rect x=\"'+(x(e.t)+(k==='steps'?0:-bw/2))+'\" y=\"'+y(e.v)+'\" width=\"'+bw+'\" height=\"'+Math.max(1,y1-y(e.v))+'\" fill=\"'+tone+'\"/>';","          const interval=k==='steps'||k==='floors';\n          if(k==='floors'&&(e.v===0||!Number.isFinite(e.b)))continue;\n          const bw=interval?Math.max(1,x(e.b)-x(e.t)):8;\n          chart+='<rect x=\"'+(x(e.t)+(interval?0:-bw/2))+'\" y=\"'+y(e.v)+'\" width=\"'+bw+'\" height=\"'+Math.max(1,y1-y(e.v))+'\" fill=\"'+tone+'\"/>';"],
-  ["        steps:()=>H.fmt(H.sum(values),0), activity:()=>duration,","        steps:()=>H.fmt(H.sum(values),0), floors:()=>H.fmt(H.sum(values),1), activity:()=>duration,"],
-  ["const cursorLabels={hr:'HR',stress:'Stress',bb:'BB',steps:'Schritte'};","const cursorLabels={hr:'HR',stress:'Stress',bb:'BB',steps:'Schritte',floors:'Etagen ↑'};"],
-  ["      if(k==='steps'){\n        return data.filter(e=>contains(e,t)&&Number.isFinite(e.v)).map(e=>reading(e.v));\n      }","      if(k==='steps'||k==='floors'){\n        const hits=data.filter(e=>contains(e,t)&&Number.isFinite(e.v)).map(e=>k==='floors'?'Etagen ↑: '+H.fmt(e.v,1):reading(e.v));\n        if(k==='floors')for(const e of (H.series.get('floors_descended')??[]).filter(e=>contains(e,t)&&Number.isFinite(e.v)))hits.push('Etagen ↓: '+H.fmt(e.v,1));\n        return hits;\n      }"],
-  ["      const values=H.finite(data.map(e=>e.v));","      const values=H.finite(data.map(e=>e.v));\n      if(k==='floors'&&!values.length)chart+=label(left+8,y0+42,'Keine Etagenwerte');"],
-  [
-    "    for(let i=0;i<=6;i++){\n      const xx=x(a+width*i/6);\n      chart+=line(xx,top,xx,bottom,'#B6B4C233');\n    }",
-    "    const hourTicks=[{t:a,label:'0'}];\n    for(let t=a+60*H.minute;t<b;t+=60*H.minute){\n      const hour=Number(H.clock.format(t).split(':')[0]);\n      if(hour%2===0&&hourTicks.at(-1).label!==String(hour))hourTicks.push({t,label:String(hour)});\n    }\n    hourTicks.push({t:b,label:'24'});\n    for(const {t} of hourTicks){\n      const xx=x(t);\n      chart+=line(xx,top,xx,bottom,'#B6B4C233');\n    }"
-  ],
-  [
-    "    for(let i=0;i<=6;i++){\n      const t=a+width*i/6;\n      chart+=label(x(t),bottom+13,H.clock.format(t),i===6?'end':i===0?'start':'middle');\n    }",
-    "    for(const {t,label:hour} of hourTicks){\n      chart+=label(x(t),bottom+13,hour,'middle');\n    }"
-  ],
-  [
-    "svg.setAttribute('viewBox','0 0 '+W+' '+(bottom+24));",
-    "svg.setAttribute('viewBox','0 0 '+W+' '+(bottom+44));"
-  ],
-  [
-    "stroke-dasharray=\"3 3\" hidden/>';\n    const cursor=svg.querySelector('.cursor'), highlight=svg.querySelector('.activity-focus');",
-    "stroke-dasharray=\"3 3\" hidden/><g class=\"cursor-time\" role=\"tooltip\" pointer-events=\"none\" hidden><rect x=\"-24\" y=\"'+(bottom+18)+'\" width=\"48\" height=\"21\" rx=\"5\" fill=\"#FEFFFF\" stroke=\"#DCE7E8\"/><text x=\"0\" y=\"'+(bottom+32)+'\" text-anchor=\"middle\" fill=\"#49434F\" font-size=\"12\"></text></g>';\n    const cursor=svg.querySelector('.cursor'), highlight=svg.querySelector('.activity-focus'), cursorTime=svg.querySelector('.cursor-time');"
-  ],
-  [
-    "      cursor.setAttribute('hidden','');",
-    "      cursor.setAttribute('hidden','');\n      cursorTime.setAttribute('hidden','');"
-  ],
-  [
-    "      cursor.setAttribute('x2',xx);",
-    "      cursor.setAttribute('x2',xx);\n      cursorTime.setAttribute('transform','translate('+xx+' 0)');\n      cursorTime.querySelector('text').textContent=fraction===1?'24:00':H.clock.format(t);\n      cursorTime.removeAttribute('hidden');"
-  ],
-  [
-    "rect.height/(bottom+24)",
-    "rect.height/(bottom+44)"
-  ],
-  [
-    "  const svg=root.querySelector('svg'), timeline=root.querySelector('.timeline');",
-    "  const svg=root.querySelector('svg'), timeline=root.querySelector('.timeline');\n  // Suppress native text selection and long-press menus only inside this chart.\n  timeline.addEventListener('selectstart',e=>e.preventDefault());\n  timeline.addEventListener('contextmenu',e=>e.preventDefault());"
-  ],
-  [
-    "    svg.onpointermove=pointer;svg.onpointerdown=pointer;",
-    "    svg.onpointermove=pointer;\n    svg.onpointerdown=e=>{\n      if(e.pointerType==='touch'){\n        if(!e.isPrimary)return;\n        // Keep vertical scrolling under native touch-action; suppress text selection and accidental focus.\n        if(e.cancelable)e.preventDefault();\n        if(svg.setPointerCapture)svg.setPointerCapture(e.pointerId);\n      }\n      pointer(e);\n    };"
-  ]
-];
-   for(const [from,to] of historyPatches){
-    if(sc.textContent.split(from).length!==2)throw Error('Tagesverlauf-Vorlage konnte nicht eindeutig angepasst werden');
-    sc.textContent=sc.textContent.replace(from,to);
-   }
-   patched=sc.textContent!==before;
+   sc.textContent=coachHealthScript(sc.textContent);
+   patched=true;
+  }
+  if(sc.textContent.includes('function progress(){')){
+   sc.textContent=sc.textContent.replace('function progress(){',`function progress(){
+    const missing=[...document.querySelectorAll('#dailytable tr.day-0,#dailytable tr.day-1')]
+      .filter(r=>r.cells[0].textContent>=FC.start&&r.cells[0].textContent<=iso(today())&&r.cells[5].textContent.trim()==='');
+    document.getElementById('balance-note').textContent=missing.length
+      ?'Bilanz offen für '+missing.map(r=>r.cells[0].textContent.split('-').reverse().join('.')).join(', ')+'. Diese Tage sind noch nicht eingerechnet.':'';
+    `);
+  }
+  if(sc.textContent.includes('function latestBalance(){')){
+   sc.textContent=sc.textContent
+    .replace("if(!raw ||", "if(date<FC.start || date>iso(today()) ||")
+    .replace("const value=Number(raw);", "if(!raw){latest=date;balance=null;continue;} const value=Number(raw);")
+    .replace("return balance;", "return {balance,latest};")
+    .replace("const balance=latestBalance();","const {balance,latest}=latestBalance();")
+    .replace("'Butterpäckchen am letzten FDDB-Tag'", "'Butterpäckchen'+(latest?' am '+latest.split('-').reverse().join('.'):'')")
+    .replace("'Keine FDDB-Tagesdaten mit gültigem Saldo.'","'Tagesbilanz offen'");
   }
  }
  if(!patched)throw Error('Gesundheitsskript konnte nicht angepasst werden');
@@ -160,10 +510,28 @@ function renderCoach(db){
   doc.body.append(calculatorScript);
  }
  // Scoped touch interaction styles; keyboard focus stays visible.
- const timelineStyle=doc.createElement('style');timelineStyle.textContent="#health-history .timeline,#health-history .timeline *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}\n#health-history .timeline{touch-action:pan-y pinch-zoom}\n#health-history .timeline svg:focus:not(:focus-visible),#health-history .timeline .track-icon:focus:not(:focus-visible){outline:none}\n#health-history .timeline svg:focus-visible{outline:2px solid #719EA5;outline-offset:2px}";doc.head.append(timelineStyle);
+ const timelineStyle=doc.createElement('style');timelineStyle.textContent=`
+#dailytable td:empty::before{content:"—";color:#716474}
+#balance-note:empty,#health-history .history-note:empty{display:none}
+#health-history .history-nav{gap:8px}
+#health-history .history-nav button{padding:3px 12px;font-size:18px}
+#health-history .history-layers{gap:10px;margin:12px 0}
+#health-history .history-layers button{padding:6px 13px;border:1px solid #DCE3E6;background:#FBFCFC;border-radius:14px;font-weight:600;font-size:14px;color:#716474}
+#health-history .history-layers button::before{content:"✓";visibility:hidden;margin-right:8px}
+#health-history .history-layers button[aria-pressed=true]::before{visibility:visible}
+#health-history [data-layer=night][aria-pressed=true]{background:#DFEFF0;border-color:#ABCDD1;color:#416F78}
+#health-history [data-layer=activity][aria-pressed=true]{background:#E7DEEB;border-color:#C3AED0;color:#665183}
+#health-history .timeline,#health-history .timeline *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#health-history .timeline{touch-action:pan-y pinch-zoom}
+#health-history .timeline svg:focus:not(:focus-visible){outline:none}
+#health-history .timeline svg:focus-visible{outline:2px solid #719EA5;outline-offset:2px}
+#health-history .history-tip{max-width:min(235px,calc(100% - 10px));line-height:1.28;font-size:12px;padding:5px 8px}
+@media(max-width:480px){#health-history .history-tip{font-size:11px;padding:4px 6px}#health-history .history-layers button{font-size:13px;padding:6px 10px}}
+`;doc.head.append(timelineStyle);
  for(const p of all('p')){if(p.textContent.trim()==='● Tagesgewicht (Eukalyptus) · gestrichelt: Ziel 68 kg')p.remove();}
  const meta=doc.createElement('meta');meta.name='viewport';meta.content='width=device-width, initial-scale=1';doc.head.prepend(meta);
  // No private data is published; isolated document has no access to the OAuth token.
  const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';csp.content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";doc.head.prepend(csp);
  return '<!doctype html>'+doc.documentElement.outerHTML;
 }
+
