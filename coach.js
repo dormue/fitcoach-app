@@ -90,12 +90,15 @@ function healthHistory(root){
   const limits={hrLow:30,hrHigh:180,stressBB:100,steps:2000,floors:20,kcal:1500,hc:15};
   const clamp=(v,low,high)=>Math.max(low,Math.min(high,v));
   root.innerHTML=`<div class="tools history-nav">
-    <button type="button" data-move="-1" aria-label="Vortag">‹</button>
-    <span class="history-date"><span class="history-weekday" aria-live="polite"></span><input aria-label="Bezugsdatum" type="date" name="date"></span>
-    <button type="button" data-move="1" aria-label="Folgetag">›</button>
-  </div><div class="tools history-layers">
-    <button type="button" name="nightLayer" data-layer="night" aria-pressed="true">Schlaf</button>
-    <button type="button" name="activityLayer" data-layer="activity" aria-pressed="true">Aktivitäten</button>
+    <div class="history-picker">
+      <button type="button" data-move="-1" aria-label="Vortag">‹</button>
+      <span class="history-date"><span class="history-weekday" aria-live="polite"></span><input aria-label="Bezugsdatum" type="date" name="date"></span>
+      <button type="button" data-move="1" aria-label="Folgetag">›</button>
+    </div>
+    <div class="history-layers" role="group" aria-label="Hinterlegung im Tagesverlauf">
+      <label><input type="checkbox" name="nightLayer" data-layer="night" checked>Schlaf</label>
+      <label><input type="checkbox" name="activityLayer" data-layer="activity" checked>Aktivitäten</label>
+    </div>
   </div><div class="timeline"><svg tabindex="0" role="group" aria-label="Synchronisierte Tageswerte"></svg></div>
   <small class="history-note" role="status"></small>`;
   const date=root.querySelector('[name="date"]'), svg=root.querySelector('svg'), timeline=root.querySelector('.timeline');
@@ -381,11 +384,12 @@ function healthHistory(root){
     if(width>0&&width!==observed){observed=width;draw();}
   }).observe(svg);
   date.addEventListener('change',draw);
-  root.querySelectorAll('[data-layer]').forEach(button=>button.onclick=()=>{
-    const key=button.dataset.layer;
-    visible[key]=!visible[key];
-    button.setAttribute('aria-pressed',String(visible[key]));
-    draw();
+  root.querySelectorAll('[data-layer]').forEach(input=>{
+    input.checked=visible[input.dataset.layer];
+    input.addEventListener('change',()=>{
+      visible[input.dataset.layer]=input.checked;
+      draw();
+    });
   });
   root.querySelectorAll('[data-move]').forEach(button=>button.onclick=()=>{
     date.value=H.shift(date.value||last,+button.dataset.move);
@@ -552,20 +556,35 @@ function renderCoach(db){
  const timelineStyle=doc.createElement('style');timelineStyle.textContent=`
 #dailytable td:empty::before{content:"—";color:#716474}
 #balance-note:empty,#health-history .history-note:empty{display:none}
-#health-history .history-nav{gap:8px}
-#health-history .history-nav button{padding:3px 12px;font-size:18px}
-#health-history .history-layers{gap:10px;margin:12px 0}
-#health-history .history-layers button{padding:6px 13px;border:1px solid #DCE3E6;background:#FBFCFC;border-radius:14px;font-weight:600;font-size:14px;color:#716474}
-#health-history .history-layers button::before{content:"✓";visibility:hidden;margin-right:8px}
-#health-history .history-layers button[aria-pressed=true]::before{visibility:visible}
-#health-history [data-layer=night][aria-pressed=true]{background:#DFEFF0;border-color:#ABCDD1;color:#416F78}
-#health-history [data-layer=activity][aria-pressed=true]{background:#E7DEEB;border-color:#C3AED0;color:#665183}
+#health-history{container-name:day-history;container-type:inline-size}
+#health-history .history-nav{display:flex;align-items:center;flex-wrap:wrap;gap:3px 18px;margin:6px 0 8px;line-height:1.25}
+#health-history .history-picker,#health-history .history-layers{display:flex;align-items:center;gap:7px}
+#health-history .history-picker button{box-sizing:border-box;width:34px;height:34px;padding:0;font-size:20px;line-height:1}
+#health-history .history-date input{box-sizing:border-box;height:34px;font-size:14px;line-height:1.25}
+#health-history .history-layers{column-gap:14px;row-gap:0}
+#health-history .history-layers label{display:inline-flex;align-items:center;flex-wrap:nowrap;gap:5px;min-height:32px;white-space:nowrap;cursor:pointer;font-size:14px;color:#49434F}
+#health-history .history-layers input{width:15px;height:15px;flex:none;margin:0;cursor:pointer;accent-color:#876681}
+#health-history .history-layers input:focus-visible{outline:2px solid #876681;outline-offset:2px}
+@container day-history (max-width:460px){
+  #health-history .history-nav{column-gap:12px}
+  #health-history .history-picker{gap:4px}
+  #health-history .history-layers{flex-direction:column;align-items:flex-start}
+  #health-history .history-layers label{font-size:13px;min-height:26px}
+}
+@container day-history (max-width:340px){
+  #health-history .history-nav{column-gap:7px}
+  #health-history .history-picker{gap:3px}
+  #health-history .history-picker button{width:28px}
+  #health-history .history-date{flex-direction:column;gap:1px}
+  #health-history .history-date input{font-size:13px;padding:2px}
+  #health-history .history-weekday{font-size:12px}
+}
 #health-history .timeline,#health-history .timeline *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
 #health-history .timeline{touch-action:pan-y pinch-zoom}
 #health-history .timeline svg:focus:not(:focus-visible){outline:none}
 #health-history .timeline svg:focus-visible{outline:2px solid #719EA5;outline-offset:2px}
 #health-history .history-tip{max-width:min(235px,calc(100% - 10px));line-height:1.28;font-size:12px;padding:5px 8px}
-@media(max-width:480px){#health-history .history-tip{font-size:11px;padding:4px 6px}#health-history .history-layers button{font-size:13px;padding:6px 10px}}
+@media(max-width:480px){#health-history .history-tip{font-size:11px;padding:4px 6px}}
 `;doc.head.append(timelineStyle);
  for(const p of all('p')){if(p.textContent.trim()==='● Tagesgewicht (Eukalyptus) · gestrichelt: Ziel 68 kg')p.remove();}
  const meta=doc.createElement('meta');meta.name='viewport';meta.content='width=device-width, initial-scale=1';doc.head.prepend(meta);
