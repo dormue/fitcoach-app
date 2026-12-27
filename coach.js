@@ -86,6 +86,9 @@ function healthHistory(root){
   const hours=minutes=>Number.isFinite(minutes)?Math.floor(minutes/60)+':'+String(minutes%60).padStart(2,'0')+' h':'—';
   const contains=(e,t)=>e.t<=t&&t<e.b;
   const visible={night:true,activity:true};
+  // These limits apply to the plot only. Readings, summaries and tooltips use the raw data.
+  const limits={hrLow:30,hrHigh:180,stressBB:100,steps:2000,floors:20,kcal:1500,hc:15};
+  const clamp=(v,low,high)=>Math.max(low,Math.min(high,v));
   root.innerHTML=`<div class="tools history-nav">
     <button type="button" data-move="-1" aria-label="Vortag">‹</button>
     <span class="history-date"><span class="history-weekday" aria-live="polite"></span><input aria-label="Bezugsdatum" type="date" name="date"></span>
@@ -147,7 +150,8 @@ function healthHistory(root){
     const budget=Number.isFinite(deviation)?(deviation<0?'−':deviation>0?'+':'')+fmt(Math.abs(deviation)):'—';
     const energy=Number.isFinite(eaten)?fmt(eaten)+' ('+budget+')':'—';
     const W=Math.max(250,Math.round(svg.clientWidth||720)), compact=W<480;
-    const left=compact?24:38, right=W-(compact?Math.max(93,energy.length*7.5+11):Math.max(124,energy.length*9.9+16));
+    // Fixed gutters keep the hour grid aligned when the day or balance changes.
+    const left=compact?24:38, right=W-(compact?104:135);
     const top=4, gap=compact?10:14, base=compact?93:Math.min(135,Math.round(W*.18)+9);
     const panels=[.94,1.08,1.1,1.16].map((ratio,i)=>({i,h:Math.round(base*ratio)}));
     let first=top;
@@ -174,7 +178,7 @@ function healthHistory(root){
         for(const e of active)out+=band(e,'#E7DEEB');
         for(const e of blocks)out+=band(e,p===motion?(e.event.climbing?'#F8C99F':'#B1D9F3'):'#E7DEEB');
       }
-      for(const tick of ticks)out+=line(x(tick.t),p.y,x(tick.t),p.end,'#B6B4C24A');
+      for(const tick of ticks)out+=line(x(tick.t),p.y,x(tick.t),p.end,'#B6B4C2','stroke-opacity=".29"');
       out+=rect(left,p.y,right-left,p.h,'none','stroke="#DEE7E8"')+'</g>';
     }
     function plotLine(data,y,maxMinutes,tone,thickness){
@@ -191,12 +195,18 @@ function healthHistory(root){
       }
       flush();
     }
-    const lo=Math.max(0,Math.min(...hrValues)-5),hi=Math.max(...hrValues)+5;
-    plotLine(hr,v=>pulse.end-(v-lo)*(pulse.h-20)/(hi-lo),2,c.hr,compact?1:1.45);
+    // A small triangle at the edge distinguishes an overflow from an exact limit.
+    function overflow(xx,p,down=false){
+      const cx=clamp(xx,left+3,right-3), tip=down?p.end-1:p.y+1, dy=down?-5:5;
+      out+=`<path class="scale-overflow" d="M${cx} ${tip}l-3 ${dy}h6Z" fill="#A64F57" stroke="white" stroke-width=".6"/>`;
+    }
+    const {hrLow:lo,hrHigh:hi}=limits;
+    plotLine(hr,v=>pulse.end-(clamp(v,lo,hi)-lo)*(pulse.h-20)/(hi-lo),2,c.hr,compact?1:1.45);
+    for(const e of hr)if(Number.isFinite(e.v)&&(e.v<lo||e.v>hi))overflow(x(e.t),pulse,e.v<lo);
     out+='<g class="history-sleep-duration" transform="translate('+(left+7)+' '+(top+5)+')">'+
       '<path d="M9 10A5 5 0 0 1 4 2a5 5 0 1 0 5 8Z" fill="none" stroke="#466F79" stroke-width="1.2"/>'+
       text(14,10,sleep,compact?11:13,c.hr,600)+'</g>';
-    const y100=v=>battery.end-v*(battery.h-4)/100;
+    const y100=v=>battery.end-clamp(v,0,limits.stressBB)*(battery.h-4)/limits.stressBB;
     for(const e of stress){
       if(!(e.v>=0&&e.v<=100))continue;
       const w=x(Math.min(e.t+3*H.minute,b))-x(e.t);
@@ -204,31 +214,57 @@ function healthHistory(root){
     }
     plotLine(bb,y100,3,c.bb,compact?1.8:2.7);
     const mid=motion.y+Math.round(motion.h*.63);
-    function bars(data,extent,below,fill){
-      const max=Math.max(1,...values(data));
+    function bars(data,extent,below,fill,max){
       for(const e of data){
         if(!(e.v>0))continue;
-        const h=Math.max(.8,e.v*extent/max), w=x(Math.min(b,e.b))-x(e.t);
+        const h=Math.min(e.v/max,1)*extent, w=x(Math.min(b,e.b))-x(e.t);
         out+=rect(x(e.t)+w*.055,below?mid:mid-h,w*.89,h,fill);
+        if(e.v>max)overflow(x(e.t)+w/2,motion,below);
       }
     }
-    bars(steps,mid-motion.y-6,false,'#699587');
-    bars(floors,motion.end-mid-5,true,c.floors);
+    bars(steps,mid-motion.y-6,false,'#699587',limits.steps);
+    bars(floors,motion.end-mid-5,true,c.floors,limits.floors);
     out+=line(left,mid,right,mid,'#81A299');
-    const hcMax=Math.max(12.5,Math.ceil(Math.max(...values(doses))*1.2/2.5)*2.5);
-    const yDose=v=>intake.end-(intake.h-3)*v/hcMax;
-    for(let i=1;i<5;i++)out+=line(left,yDose(i*hcMax/5),right,yDose(i*hcMax/5),'#79518D44','stroke-dasharray="3 4"');
-    const maxKcal=Math.max(1,...meals.map(e=>e.kcal)), barWidth=compact?5:9;
-    for(const e of meals){
-      const h=(intake.h-9)*e.kcal/maxKcal;
-      out+=rect(Math.min(right-barWidth,Math.max(left,x(e.t)-barWidth/2)),intake.end-h,barWidth,h,'#995E55','opacity=".74"');
+
+    // One plotting height aligns 5/10 mg precisely with 500/1000 kcal.
+    const intakeY=(value,max)=>intake.end-(intake.h-9)*clamp(value/max,0,1);
+    for(const fraction of [1/3,2/3]){
+      const y=intakeY(fraction,1);
+      out+=line(left,y,right,y,'#79518D','stroke-opacity=".267" stroke-dasharray="3 4"');
     }
-    for(const e of doses){
-      const xx=x(e.t),yy=yDose(e.v);
-      out+=line(xx,intake.end,xx,yy,'#977CA6','stroke-width="1.5"');
-      out+=`<g class="hc-dose" transform="translate(${xx} ${yy}) rotate(-35) scale(${compact ? .85 : 1})">
+    const barWidth=compact?5:9;
+    for(const e of meals){
+      const y=intakeY(e.kcal,limits.kcal);
+      const xx=clamp(x(e.t)-barWidth/2,left,right-barWidth);
+      out+=rect(xx,y,barWidth,intake.end-y,'#995E55','opacity=".74"');
+      if(e.kcal>limits.kcal)overflow(xx+barWidth/2,intake);
+    }
+
+    // Keep capsule centers apart in chronological order. Pool only colliding
+    // neighbors and center each group on its original positions.
+    const marks=doses.map(e=>({e,anchor:x(e.t),y:intakeY(e.v,limits.hc)})).sort((u,v)=>u.anchor-v.anchor);
+    const pad=compact?9:11;
+    const pitch=Math.min(pad*2,(right-left-2*pad)/Math.max(1,marks.length-1));
+    const groups=[];
+    for(const [i,m] of marks.entries()){
+      let g={start:i,n:1,base:m.anchor-i*pitch};
+      while(groups.length&&groups.at(-1).base>g.base){
+        const prev=groups.pop();
+        g={start:prev.start,n:prev.n+g.n,base:(prev.base*prev.n+g.base*g.n)/(prev.n+g.n)};
+      }
+      groups.push(g);
+    }
+    for(const g of groups){
+      const base=clamp(g.base,left+pad,right-pad-(marks.length-1)*pitch);
+      for(let i=g.start;i<g.start+g.n;i++)marks[i].x=base+i*pitch;
+    }
+    // Stems always start at the recorded time, even for simultaneous doses.
+    for(const m of marks)out+=line(m.anchor,intake.end,m.x,m.y,'#977CA6','stroke-width="1.5"');
+    for(const m of marks){
+      out+=`<g class="hc-dose" transform="translate(${m.x} ${m.y}) rotate(-35) scale(${compact ? .85 : 1})">
         <rect x="-10" y="-5" width="20" height="10" rx="5" stroke="#fff" stroke-width="1.5" fill="${c.hc}"/>
         <line y1="-5" y2="5" stroke="#fff" stroke-width="1.5"/></g>`;
+      if(m.e.v>limits.hc)overflow(m.x,intake);
     }
     function stat(p,ratio,k,title,value,unit){
       const center=p.y+Math.round(ratio*p.h), start=right+(compact?6:12);
@@ -314,6 +350,9 @@ function healthHistory(root){
       const box=svg.getBoundingClientRect();
       if(!box.width)return;
       const px=(e.clientX-box.left)*W/box.width;
+      const py=(e.clientY-box.top)*height/box.height;
+      const hit=marks.find(m=>Math.abs(px-m.x)<=pad&&Math.abs(py-m.y)<=9);
+      if(hit){inspect((hit.e.t-a)/span);return;}
       if(px<left||px>right){clear();return;}
       inspect((px-left)/(right-left));
     }
