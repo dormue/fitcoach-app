@@ -399,6 +399,76 @@ function healthHistory(root){
 }
 
 
+// Only full days with a confirmed workout import can represent ordinary walking.
+// Keep the simulation independent of the historical balance and FDDB calorie data.
+function coachStepDays(daily,workouts,activities,excludedDates){
+  const eligible=new Set(workouts.days);
+  for(const {date,type_key} of workouts.rows){
+    if(type_key!=='walking')eligible.delete(date);
+  }
+  for(const {date,description} of activities){
+    if(date<workouts.cutoff && /boulder|climb|kletter/i.test(description))eligible.delete(date);
+  }
+  for(const date of excludedDates)eligible.delete(date);
+  const result=new Map(), seen=new Set();
+  for(const {date,partial_day,steps_daily,calories_active} of daily){
+    if(!eligible.has(date) || !/^\d{4}-\d{2}-\d{2}$/.test(date))continue;
+    // A duplicate makes that day ambiguous. Never weight it twice.
+    if(seen.has(date)){result.delete(date);continue;}
+    seen.add(date);
+    if(partial_day!==0 || !Number.isFinite(steps_daily) || steps_daily<=0 ||
+       !Number.isFinite(calories_active) || calories_active<0)continue;
+    result.set(date,[date,steps_daily,calories_active]);
+  }
+  return [...result.values()];
+}
+
+// Use calendar dates in Berlin, even while travelling or across DST changes.
+function coachStepForecast(days,now=new Date()){
+  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+  const prior=n=>new Date(Date.parse(today+'T00:00:00Z')-n*86400000).toISOString().slice(0,10);
+  const from=prior(14), through=prior(1);
+  let count=0,steps=0,kcal=0;
+  for(const [date,s,k] of days){
+    if(date<from || date>through)continue;
+    count++;steps+=s;kcal+=k;
+  }
+  return {from,through,count,factor:steps>0?1000*kcal/steps:null};
+}
+
+// This function runs inside the sandbox with the eligible rows from this load.
+function coachStepSlider(days,stepsPerKm){
+  const el=id=>document.getElementById('stepcalc-'+id);
+  const slider=el('range');
+  const fmt=(n,d=0)=>n.toLocaleString('de-DE',{maximumFractionDigits:d});
+  const short=date=>date.slice(8)+'.'+date.slice(5,7)+'.';
+  let model;
+  function update(){
+    const km=Number(slider.value), steps=Math.round(km*stepsPerKm);
+    const kcal=model.factor===null?'—':fmt(Math.round(steps*model.factor/1000))+' kcal';
+    el('km').textContent=fmt(km,1)+' km';
+    el('steps').textContent=fmt(steps);
+    el('kcal').textContent=kcal;
+    slider.setAttribute('aria-valuetext',fmt(km,1)+' Kilometer, '+fmt(steps)+' Schritte, '+(model.factor===null?'Schätzung offen':kcal));
+  }
+  function refresh(){
+    const next=coachStepForecast(days);
+    if(model?.through===next.through)return;
+    model=next;
+    const {from,through,count,factor}=model;
+    el('source').textContent=factor===null?'Keine geeigneten Garmin-Tage für die Schätzung':
+      'Garmin · '+fmt(factor,1)+' kcal je 1.000 Schritte';
+    el('period').textContent=short(from)+'–'+short(through)+' · '+count+' von 14 Tagen';
+    update();
+  }
+  el('stride').textContent=fmt(stepsPerKm)+' Schritte/km · '+fmt(100000/stepsPerKm,1)+' cm pro Schritt';
+  slider.addEventListener('input',update);
+  document.addEventListener('visibilitychange',refresh);
+  document.getElementById('data-calculator-tab').addEventListener('click',refresh);
+  refresh();
+  setInterval(refresh,60000);
+}
+
 function renderCoach(db){
  const query=(sql)=>{const a=db.exec(sql)[0];return a?a.values.map(row=>Object.fromEntries(a.columns.map((k,i)=>[k,row[i]]))):[]};
  const snapshot=query('SELECT html FROM original_snapshot LIMIT 1')[0];
@@ -446,7 +516,8 @@ function renderCoach(db){
  };
  const tables=all('#memory-fddb table');
  fill(tables.find(t=>t.rows[0]?.cells[3]?.textContent.includes('Lebensmittel')),query('SELECT * FROM meals ORDER BY date DESC,start_time DESC'),['date','start_time','end_time','description','kcal','carbs_g','fat_g','protein_g']);
- fill(tables.find(t=>t.rows[0]?.cells[3]?.textContent==='Aktivität'),query('SELECT * FROM activities ORDER BY date DESC,start_time DESC'),['date','start_time','end_time','description','kcal']);
+ const activities=query('SELECT * FROM activities ORDER BY date DESC,start_time DESC');
+ fill(tables.find(t=>t.rows[0]?.cells[3]?.textContent==='Aktivität'),activities,['date','start_time','end_time','description','kcal']);
  fill(doc.querySelector('#medication-screenshot-source table'),query('SELECT * FROM medication_screenshot ORDER BY date DESC,time DESC'),['date','time','medication','dose','unit']);
  const columns=['garmin_timeseries','garmin_daily','medication_history'].map(t=>{
   const cols=query('PRAGMA table_info('+t+')').map(r=>r.name).filter(c=>!['row_id','local_date','original_row_json'].includes(c));
@@ -531,29 +602,44 @@ function renderCoach(db){
  }
  if(!patched)throw Error('Gesundheitsskript konnte nicht angepasst werden');
 
- // Isolated step calculator: only FDDB entries with explicit step counts.
- const candidates=query("SELECT date,description,kcal FROM activities WHERE description LIKE 'Schritte (Health Connect%' ORDER BY date DESC");
+ // User-specific exclusions live in the private database.
  const stepsPerKm=1400;
- let factor=35, factorDate=null;
- for(const r of candidates){
-  const m=/^Schritte \(Health Connect,\s*(\d{1,3}(?:\.\d{3})+|\d+)\s*\)$/i.exec(r.description||'');
-  if(!m||r.kcal==null||!Number.isFinite(Number(r.kcal))||Number(r.kcal)<=0)continue;
-  const steps=Number(m[1].replace(/\./g,''));
-  if(steps>0){factor=1000*Number(r.kcal)/steps;factorDate=r.date;break;}
- }
+ const exclude=query("SELECT value_json FROM settings WHERE key='simulationExcludedDates'")[0];
+ const skip=exclude?JSON.parse(exclude.value_json):[];
+ const stepDays=available.has('garmin_workouts') && Array.isArray(skip)
+  ?coachStepDays(daily,workouts,activities,skip):[];
  const nav=doc.querySelector('#coach-data > .subnav'), dataSection=doc.querySelector('#coach-data');
  if(nav&&dataSection&&!doc.getElementById('data-calculator')){
   const tab=doc.createElement('button');tab.type='button';tab.id='data-calculator-tab';tab.setAttribute('role','tab');tab.setAttribute('aria-controls','data-calculator');tab.setAttribute('aria-selected','false');tab.tabIndex=-1;tab.textContent='Simulation';
   const panel=doc.createElement('div');panel.id='data-calculator';panel.className='sheet';panel.hidden=true;panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',tab.id);
-  panel.innerHTML='<div style="background:#F1EDF2;color:#49434F;border:1px solid #719EA5;border-radius:16px;padding:14px"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center"><div><small>Strecke</small><div id="stepcalc-km" style="font-size:1.3em;font-weight:600"></div></div><div><small>Schritte</small><div id="stepcalc-steps" style="font-size:1.3em;font-weight:600"></div></div><div><small>Kalorien</small><div id="stepcalc-kcal" style="font-size:1.3em;font-weight:600"></div></div></div><input id="stepcalc-range" type="range" min="0" max="24" step="0.2" value="10" aria-label="Geplante Strecke in Kilometern" style="width:100%;margin:18px 0;accent-color:#719EA5"><small id="stepcalc-source"></small></div>';
-  panel.querySelector('#stepcalc-source').textContent='Kalorienfaktor: '+factor.toLocaleString('de-DE',{maximumFractionDigits:1})+' kcal / 1.000 Schritte · '+(factorDate?'FDDB '+factorDate:'Rückfallwert')+' · Schritte/km: '+stepsPerKm.toLocaleString('de-DE')+' · Schrittlänge: '+(100000/stepsPerKm).toLocaleString('de-DE',{maximumFractionDigits:1})+' cm';
+  panel.innerHTML=`<div class="stepcalc">
+   <div class="stepcalc-values">
+    <div><small>Strecke</small><div id="stepcalc-km"></div></div>
+    <div><small>Schritte</small><div id="stepcalc-steps"></div></div>
+    <div><small title="Geschätzte Garmin-Aktivitätskalorien">Prognose</small><div id="stepcalc-kcal"></div></div>
+   </div>
+   <input id="stepcalc-range" type="range" min="0" max="24" step="0.2" value="10"
+    aria-label="Geplante Strecke und Schritte" aria-describedby="stepcalc-source stepcalc-period">
+   <div class="stepcalc-info"><span id="stepcalc-source"></span><span id="stepcalc-period"></span></div>
+   <small id="stepcalc-stride"></small>
+  </div>`;
   nav.append(tab);dataSection.append(panel);
   const calculatorScript=doc.createElement('script');
-  calculatorScript.textContent='(()=>{const slider=document.getElementById("stepcalc-range"),f='+JSON.stringify(factor)+';const fmt=(n,d=0)=>n.toLocaleString("de-DE",{maximumFractionDigits:d});function update(){const km=Number(slider.value),steps=Math.round(km*'+JSON.stringify(stepsPerKm)+');document.getElementById("stepcalc-km").textContent=fmt(km,1)+" km";document.getElementById("stepcalc-steps").textContent=fmt(steps);document.getElementById("stepcalc-kcal").textContent=fmt(Math.round(steps*f/1000))+" kcal";}slider.addEventListener("input",update);update();})();';
+  calculatorScript.textContent='(()=>{'+coachStepForecast.toString()+'\n('+coachStepSlider.toString()+')('+
+    JSON.stringify(stepDays)+','+JSON.stringify(stepsPerKm)+');})();';
   doc.body.append(calculatorScript);
  }
  // Scoped touch interaction styles; keyboard focus stays visible.
  const timelineStyle=doc.createElement('style');timelineStyle.textContent=`
+#data-calculator .stepcalc{background:#F1EDF2;color:#49434F;border:1px solid #719EA5;border-radius:16px;padding:clamp(10px,3vw,18px);font-variant-numeric:tabular-nums}
+#data-calculator .stepcalc-values{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:5px;text-align:center;align-items:end}
+#data-calculator .stepcalc-values small{font-size:clamp(11px,3.35vw,14px)}
+#data-calculator .stepcalc-values div[id]{font-size:clamp(15px,4.4vw,22px);font-weight:600;white-space:nowrap}
+#stepcalc-kcal{color:#406A70}
+#stepcalc-range{display:block;box-sizing:border-box;width:100%;height:40px;margin:8px 0;accent-color:#719EA5;cursor:pointer}
+#stepcalc-range:focus-visible{outline:2px solid #876681;outline-offset:2px}
+#data-calculator .stepcalc-info{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 14px;font-size:14px}
+#stepcalc-stride{display:block;margin-top:4px;color:#716474;font-size:13px}
 #dailytable td:empty::before{content:"—";color:#716474}
 #balance-note:empty,#health-history .history-note:empty{display:none}
 #health-history{container-name:day-history;container-type:inline-size}
