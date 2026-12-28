@@ -177,7 +177,7 @@ function healthHistory(root){
       const band=(e,fill)=>rect(x(Math.max(e.t,a)),p.y,x(Math.min(e.b,b))-x(Math.max(e.t,a)),p.h,fill);
       out+=`<g class="history-panel" data-panel="${p.i}">`+rect(left,p.y,right-left,p.h,'#F8FAFA');
       if(visible.night)for(const e of nights)out+=band(e,'#DFEFF0');
-      if(visible.activity){
+      if(visible.activity||p===motion){
         for(const e of active)out+=band(e,'#E7DEEB');
         for(const e of blocks)out+=band(e,p===motion?(e.event.climbing?'#F8C99F':'#B1D9F3'):'#E7DEEB');
       }
@@ -317,7 +317,7 @@ function healthHistory(root){
       if(step||floor)read[2].push(startEnd(step||floor));
       if(Number.isFinite(step?.v))read[2].push(fmt(step.v)+' Schritte');
       if(Number.isFinite(floor?.v))read[2].push(fmt(floor.v,1)+' Etagen ↑');
-      if(visible.activity){
+      {
         const hits=blocks.filter(e=>contains(e,t));
         if(!hits.length&&active.some(e=>contains(e,t)))read[2].push(step?.status==='highlyActive'?'Sehr aktiv':'Aktiv');
         for(const {event:e} of hits){
@@ -751,6 +751,8 @@ function renderCoach(db){
     JSON.stringify(stepDays)+','+JSON.stringify(stepsPerKm)+');})();';
   doc.body.append(calculatorScript);
  }
+ const portion=doc.getElementById('portion-butter'), cumulative=doc.getElementById('butterstats')?.closest('.buttersection');
+ if(portion&&cumulative&&portion.parentElement===cumulative.parentElement)cumulative.before(portion);
  coachNavigation(doc);
  // Scoped touch interaction styles; keyboard focus stays visible.
  const timelineStyle=doc.createElement('style');timelineStyle.textContent=`
@@ -777,6 +779,7 @@ body{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))!important}
 #portion-title{font-size:clamp(18px,5.8vw,28px)!important;white-space:nowrap;line-height:1.35}
 #data-patterns .pattern-card{padding:clamp(12px,4vw,24px)}
 #data-patterns .pattern-card summary{overflow-wrap:anywhere}
+#data-patterns .bi-variables>summary::before,#data-patterns .bi-variables>summary::after{display:none!important;content:none!important}
 #data-patterns .pattern-content{min-width:0}
 #data-patterns .pattern-content>.health{min-width:0;margin:0;padding:0}
 #data-weight #weightstats{display:none!important}
