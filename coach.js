@@ -594,6 +594,27 @@ function renderCoach(db){
  if(!snapshot)throw Error('HTML-Vorlage fehlt');
  const doc=new DOMParser().parseFromString(typeof snapshot.html==='string'?snapshot.html:new TextDecoder().decode(snapshot.html),'text/html');
  const all=(s)=>Array.from(doc.querySelectorAll(s));
+ // Resource images are private BLOBs in the current SQLite database.
+ const gallery=doc.getElementById('inspiration-images');
+ if(gallery&&query("SELECT name FROM sqlite_master WHERE type='table' AND name='media'").length){
+  const existing=[...gallery.querySelectorAll('img')], sample=existing[0];
+  const parent=sample?.parentElement||gallery;
+  const marker=doc.createComment('dynamic resource images');
+  parent.insertBefore(marker,sample||null);
+  const allowedImageTypes=new Set(['image/png','image/jpeg','image/webp','image/gif']);
+  for(const img of existing)img.remove();
+  for(const row of query('SELECT title,mime_type,content FROM media ORDER BY position,id')){
+   if(!allowedImageTypes.has(row.mime_type)||!row.content?.length)continue;
+   const bytes=row.content;let base64='';
+   // 0x6000 is divisible by 3, so independent chunks preserve base64 boundaries.
+   for(let i=0;i<bytes.length;i+=0x6000)base64+=btoa(String.fromCharCode(...bytes.subarray(i,i+0x6000)));
+   const img=sample?sample.cloneNode(false):doc.createElement('img');
+   img.alt=row.title||'';img.src='data:'+row.mime_type+';base64,'+base64;
+   parent.insertBefore(img,marker);
+  }
+  marker.remove();
+ }
+
  const val=x=>x==null?'':String(x);
  function fill(table,rows,cols,notes=false){
   if(!table)throw Error('Tabellenvorlage fehlt');
